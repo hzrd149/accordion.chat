@@ -63,5 +63,5 @@
     "vite-plugin-pwa": "^1.3.0",
     "vitest": "^5.1.0"
   },
-  "packageManager": "pnpm@11.10.0"
+  "packageManager": "pnpm@12.23.0"
 }
