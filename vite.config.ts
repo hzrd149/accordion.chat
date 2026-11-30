@@ -16,7 +16,8 @@ export default defineConfig({
 			output: {
 				codeSplitting: {
 					groups: [
-						{ name: "concord", test: /[/\\]@applesauce[/\\]concord[/\\]/ },
+						// JSR installs resolve to @jsr/applesauce__concord.
+						{ name: "concord", test: /[/\\](@applesauce[/\\]concord|@jsr[/\\]applesauce__concord)[/\\]/ },
 					],
 				},
 			},
