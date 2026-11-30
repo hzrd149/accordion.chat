@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     retryStorageCleanup: ReturnType<typeof vi.fn>;
     schedulePurge: ReturnType<typeof vi.fn>;
     communities$: BehaviorSubject<Array<{ material: { community_id: string } }>>;
+    communityListDirty$: BehaviorSubject<boolean>;
     getCommunity: ReturnType<typeof vi.fn>;
   }>,
   stores: [] as Array<{ close: ReturnType<typeof vi.fn> }>,
@@ -41,10 +42,11 @@ vi.mock("@applesauce/concord", async () => {
       retryStorageCleanup = vi.fn(async () => {});
       schedulePurge = vi.fn(() => vi.fn());
       communities$ = new BehaviorSubject<Array<{ material: { community_id: string } }>>([]);
+      communityListDirty$ = new BehaviorSubject(true);
       getCommunity = vi.fn();
       constructor() { mocks.clients.push(this); }
     },
-    Databases: { createIndexedDBDatabaseFactory: store },
+    Envelopes: { createIndexedDBEnvelopeDatabaseFactory: () => vi.fn() },
     Drafts: { createIndexedDBDraftStore: () => {
       if (mocks.failDrafts) throw new Error("drafts unavailable");
       return store();
@@ -83,11 +85,10 @@ vi.mock("applesauce-react/hooks", () => ({
 import { accounts } from "../src/nostr";
 import {
   concordState$, startConcord, stopConcord, retryConcord, syncCommunityKeys,
-  retryConcordCleanup, dismissConcordDiagnostics,
 } from "../src/services/concord";
 import type { ConcordState } from "../src/services/concord";
 import { finishAccountErasure, retireAccountResources } from "../src/services/account-lifecycle";
-import { ConcordDiagnostics } from "../src/components/ConcordDiagnostics";
+import { CommunityListSyncStatus } from "../src/components/CommunityListSyncStatus";
 
 let latest: ConcordState;
 // Explicit subscription keeps assertions independent of the React view.
@@ -98,14 +99,12 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
-const issue = (stage: ConcordDiagnostic["stage"] = "storage-cleanup", error = "disk unavailable") =>
-  ({ stage, error, communityId: "community", key: "private-channel" }) as ConcordDiagnostic;
 function activate(id = "a") {
   // The application uses full accounts; the lifecycle only needs identity here.
   accounts.active$.next({ id, pubkey: id.repeat(64) } as never);
   return mocks.clients.at(-1)!;
 }
-const html = () => renderToStaticMarkup(ConcordDiagnostics());
+const html = (pending = false) => renderToStaticMarkup(CommunityListSyncStatus({ pending }));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -167,7 +166,7 @@ describe("service-owned Concord lifecycle", () => {
     await flush();
     expect(closed).toBe(false);
     expect(client.dispose).toHaveBeenCalledTimes(1);
-    expect(mocks.order).toEqual(["dispose", "close", "close", "close", "close"]);
+    expect(mocks.order).toEqual(["dispose", "close", "close", "close"]);
     pending.resolve();
     await retirement;
     retryConcord();
@@ -184,7 +183,7 @@ describe("service-owned Concord lifecycle", () => {
     activate();
     await flush();
     expect(latest.error).toBe("drafts unavailable");
-    expect(mocks.stores[0].close).toHaveBeenCalledTimes(1);
+    expect(mocks.stores).toHaveLength(0);
     mocks.failDrafts = false;
     retryConcord();
     await vi.advanceTimersByTimeAsync(100);
@@ -193,7 +192,7 @@ describe("service-owned Concord lifecycle", () => {
 
   it("drains disposed communities before closing storage or completing logout", async () => {
     const client = activate();
-    const pending = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<{ status: "settled" }>();
     const drain = vi.fn(() => {
       mocks.order.push("drain");
       return pending.promise;
@@ -211,9 +210,9 @@ describe("service-owned Concord lifecycle", () => {
     expect(mocks.order).toEqual(["dispose", "drain"]);
     expect(closed).toBe(false);
     expect(mocks.stores.every((store) => store.close.mock.calls.length === 0)).toBe(true);
-    pending.resolve();
+    pending.resolve({ status: "settled" });
     await retirement;
-    expect(mocks.order).toEqual(["dispose", "drain", "close", "close", "close", "close"]);
+    expect(mocks.order).toEqual(["dispose", "drain", "close", "close", "close"]);
     finishAccountErasure("a".repeat(64));
   });
 
@@ -230,65 +229,90 @@ describe("service-owned Concord lifecycle", () => {
     expect(latest.syncing).toBe(false);
     expect(latest.syncError).toBeUndefined();
   });
+
+  it("refuses to close external storage or complete logout when admitted work is incomplete", async () => {
+    const client = activate();
+    const drain = vi.fn().mockResolvedValue({ status: "incomplete", operationIds: ["pending-write"] });
+    client.communities$.next([{ material: { community_id: "community" } }]);
+    client.getCommunity.mockReturnValue({ drain });
+    await expect(retireAccountResources("a".repeat(64))).rejects.toThrow("Could not close account storage");
+    await expect(retireAccountResources("a".repeat(64))).rejects.toThrow("Could not close account storage");
+    expect(mocks.stores.every((store) => store.close.mock.calls.length === 0)).toBe(true);
+    drain.mockResolvedValue({ status: "settled" });
+    await retireAccountResources("a".repeat(64));
+    expect(drain).toHaveBeenCalledTimes(3);
+    expect(mocks.stores.every((store) => store.close.mock.calls.length === 1)).toBe(true);
+    finishAccountErasure("a".repeat(64));
+  });
 });
 
-describe("service-owned diagnostic recovery", () => {
-  it("retains early cleanup failures beyond journal overflow and filters invite diagnostics", () => {
+describe("operation-owned community key sync", () => {
+  it("does not collect diagnostic history or infer deletion failures", () => {
     const client = activate();
-    client.diagnostics$.next(issue());
-    for (let i = 0; i < 10; i++) client.diagnostics$.next(issue("material-persist", `error ${i}`));
-    client.diagnostics$.next(issue("direct-invite-receive", "hidden"));
-    expect(html()).toContain("Retry local cleanup");
-    expect(html()).toContain("disk unavailable");
-    expect(html()).not.toContain("error 0");
-    expect(html()).not.toContain("hidden");
-  });
-
-  it("retains fresh failures emitted during successful cleanup and blocks concurrent retries", async () => {
-    const client = activate();
-    client.diagnostics$.next(issue());
-    const pending = Promise.withResolvers<void>();
-    client.retryStorageCleanup.mockReturnValue(pending.promise);
-    const request = retryConcordCleanup();
-    await retryConcordCleanup();
-    expect(client.retryStorageCleanup).toHaveBeenCalledTimes(1);
-    client.diagnostics$.next(issue("storage-cleanup", "still blocked"));
-    pending.resolve();
-    await request;
-    expect(html()).toContain("still blocked");
-    expect(html()).not.toContain("disk unavailable");
-    expect(latest.retryingCleanup).toBe(false);
-  });
-
-  it("surfaces rejected cleanup, supports retry and leaves unrelated notices intact", async () => {
-    const client = activate();
-    client.diagnostics$.next(issue("plane-publish"));
-    client.diagnostics$.next(issue());
-    client.retryStorageCleanup.mockRejectedValueOnce(new Error("retry failed"));
-    await retryConcordCleanup();
-    expect(html()).toContain("Cleanup retry failed: retry failed");
-    await retryConcordCleanup();
-    expect(html()).not.toContain("Retry local cleanup");
-    expect(html()).toContain("plane-publish");
-    dismissConcordDiagnostics();
+    const before = latest;
+    for (let i = 0; i < 10; i++) client.diagnostics$.next({
+      stage: "storage-cleanup", error: "authority envelope was not durable: rejected", communityId: "community",
+    });
+    expect(latest).toBe(before);
+    expect(latest).not.toHaveProperty("diagnostics");
+    expect(latest).not.toHaveProperty("cleanup");
+    expect(client.diagnostics$.observed).toBe(false);
+    expect(client.retryStorageCleanup).not.toHaveBeenCalled();
     expect(html()).toBe("");
   });
 
-  it.each(["resolve", "reject"])("isolates account switches from late cleanup %s", async (outcome) => {
-    const old = activate();
-    old.diagnostics$.next(issue());
+  it("shows pending changes and the current write in progress, with single-flight retry", async () => {
+    const client = activate();
+    expect(html(true)).toContain("Sync keys");
     const pending = Promise.withResolvers<void>();
-    old.retryStorageCleanup.mockReturnValue(pending.promise);
-    const request = retryConcordCleanup();
-    const next = activate("b");
-    next.diagnostics$.next(issue("storage-cleanup", "next account"));
-    old.diagnostics$.next(issue("material-persist", "old account"));
-    if (outcome === "resolve") pending.resolve();
-    else pending.reject(new Error("old retry failed"));
+    client.saveCommunityList.mockReturnValueOnce(pending.promise);
+    const request = syncCommunityKeys();
+    await syncCommunityKeys();
+    expect(client.saveCommunityList).toHaveBeenCalledTimes(1);
+    expect(html(true)).toContain("Syncing keys");
+    expect(html(true)).toContain("disabled");
+    pending.resolve();
     await request;
-    expect(html()).toContain("next account");
-    expect(html()).not.toContain("old account");
-    expect(html()).not.toContain("old retry failed");
+    expect(latest.syncing).toBe(false);
+    expect(html()).toBe("");
+  });
+
+  it("replaces a failed write's error and clears it after successful retry", async () => {
+    const client = activate();
+    client.saveCommunityList.mockRejectedValueOnce(new Error("first write failed"));
+    await syncCommunityKeys();
+    expect(html()).toContain("Key sync failed: first write failed");
+    client.saveCommunityList.mockRejectedValueOnce(new Error("second write failed"));
+    await syncCommunityKeys();
+    expect(html()).toContain("second write failed");
+    expect(html()).not.toContain("first write failed");
+    await syncCommunityKeys();
+    expect(html()).toBe("");
+  });
+
+  it("clears a failed list write when the SDK reports that pending changes were published", async () => {
+    const client = activate();
+    client.saveCommunityList.mockRejectedValueOnce(new Error("publication failed"));
+    await syncCommunityKeys();
+    expect(html()).toContain("publication failed");
+    client.communityListDirty$.next(false);
+    expect(latest.syncError).toBeUndefined();
+    expect(html()).toBe("");
+  });
+
+  it.each(["resolve", "reject"])("isolates account switches from a late key write %s", async (outcome) => {
+    const old = activate();
+    const pending = Promise.withResolvers<void>();
+    old.saveCommunityList.mockReturnValueOnce(pending.promise);
+    const request = syncCommunityKeys();
+    const next = activate("b");
+    next.saveCommunityList.mockRejectedValueOnce(new Error("next account write failed"));
+    await syncCommunityKeys();
+    if (outcome === "resolve") pending.resolve();
+    else pending.reject(new Error("old write failed"));
+    await request;
+    expect(html()).toContain("next account write failed");
+    expect(html()).not.toContain("old write failed");
     expect(old.diagnostics$.observed).toBe(false);
   });
 });

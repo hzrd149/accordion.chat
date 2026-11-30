@@ -1,9 +1,13 @@
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
-  - '@jsr/applesauce__concord@0.2.0'
+  - '@jsr/applesauce__concord@0.3.0'
+  - applesauce-common@7.1.2
+  - applesauce-extra@7.4.1
+  - applesauce-loaders@7.4.0
+  - applesauce-relay@7.2.0
+  - applesauce-signers@7.3.0
 overrides:
-  '@applesauce/concord': file:./concord.local/node_modules/concord
   nostr-idb: link:../nostr-idb
   # Workbox's latest release still pins deprecated glob/source-map ranges.
   'workbox-build>glob': 14.0.6

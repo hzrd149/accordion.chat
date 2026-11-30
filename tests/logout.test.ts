@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConcordClient, Databases, Drafts, Media } from "@applesauce/concord";
+import { ConcordClient, Drafts, Envelopes, Media } from "@applesauce/concord";
+import { MessageRumorDatabase } from "../src/messages/rumor-database";
 import { NostrConnectSigner, PrivateKeySigner } from "applesauce-signers";
 import { NostrConnectAccount, PrivateKeyAccount } from "applesauce-accounts/accounts";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -41,7 +42,14 @@ function storage(pubkey: string) {
   return value;
 }
 function databases(pubkey: string) {
-  const value = Databases.createIndexedDBDatabaseFactory(pubkey);
+  // Keep legacy cache cleanup coverage even though current Concord uses envelopes.
+  const partitions = new Map<string, MessageRumorDatabase>();
+  const value = Object.assign((community: string, plane: string) => {
+    const name = `concord:rumors:v1:${JSON.stringify([pubkey, community, plane])}`;
+    let database = partitions.get(name);
+    if (!database) { database = new MessageRumorDatabase(name); partitions.set(name, database); }
+    return database;
+  }, { close: async () => { await Promise.all([...partitions.values()].map((database) => database.close())); } });
   closed.push(() => value.close());
   return value;
 }
@@ -67,6 +75,25 @@ afterEach(async () => {
 });
 
 describe("local account erasure", () => {
+  it("erases current envelope databases and closed private partitions without touching another account", async () => {
+    const factory = Envelopes.createIndexedDBEnvelopeDatabaseFactory();
+    const own = factory(alice, "community");
+    const other = factory(bob, "community");
+    const lease = await own.openPartition("channel:private");
+    await own.setCheckpoint("secret", "private evidence", lease);
+    await own.closePartition(lease);
+    const otherLease = await other.openPartition("channel:private");
+    await other.setCheckpoint("secret", "other evidence", otherLease);
+    await Promise.all([own.close(), other.close()]);
+    await eraseAccountData(alice);
+    const names = (await indexedDB.databases()).map(({ name }) => name);
+    expect(names).not.toContain(`concord:envelopes:v1:${JSON.stringify([alice, "community"])}`);
+    expect(names).toContain(`concord:envelopes:v1:${JSON.stringify([bob, "community"])}`);
+    const reloaded = factory(bob, "community");
+    try { expect(await reloaded.checkpoint("secret", otherLease)).toBe("other evidence"); }
+    finally { await reloaded.close(); }
+  });
+
   it("erases every owned community plane, including closed private history, but not another account", async () => {
     const first = databases(alice);
     const other = databases(bob);
@@ -247,14 +274,23 @@ describe("sign-out orchestration", () => {
   it("retains a durable retry marker and a visible error after partial failure", async () => {
     const account = PrivateKeyAccount.fromKey("1".padStart(64, "0"));
     accounts.addAccount(account);
-    registerAccountResource(alice, async () => { throw new Error("close failed"); });
+    const close = vi.fn().mockRejectedValueOnce(new Error("close failed"))
+      .mockRejectedValueOnce(new Error("still draining")).mockResolvedValue(undefined);
+    registerAccountResource(alice, close);
+    const readState = `accordion:read-state:${alice}`;
+    localStorage.setItem(readState, "must wait for admitted writes");
     vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await logoutAccount(alice)).toBe(false);
     expect(accounts.accounts).toEqual([]);
     expect(localStorage.getItem(`accordion:logout:${alice}`)).toBeTruthy();
     expect(logouts$.value[0].status).toBe("error");
     expect(() => accountStorageLease(alice)()).toThrow("retired");
+    expect(localStorage.getItem(readState)).toBe("must wait for admitted writes");
+    expect(await logoutAccount(alice)).toBe(false);
+    expect(localStorage.getItem(readState)).toBe("must wait for admitted writes");
     expect(await logoutAccount(alice)).toBe(true);
+    expect(close).toHaveBeenCalledTimes(3);
+    expect(localStorage.getItem(readState)).toBeNull();
     expect(logouts$.value).toEqual([]);
   });
 

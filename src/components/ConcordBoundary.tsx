@@ -1,8 +1,6 @@
 import { use$ } from "applesauce-react/hooks";
 import type { ReactNode } from "react";
-import { debounceTime } from "rxjs";
-import { concordState$, retryConcord, syncCommunityKeys } from "../services/concord";
-import { ConcordDiagnostics } from "./ConcordDiagnostics";
+import { concordState$, retryConcord } from "../services/concord";
 
 /** Presentation only: the service owns clients even while this UI is unmounted. */
 export function ConcordBoundary({ children }: { children: ReactNode }) {
@@ -15,28 +13,6 @@ export function ConcordBoundary({ children }: { children: ReactNode }) {
         <button className="btn btn-sm" disabled={state.status === "starting"} onClick={retryConcord}>Retry</button>
       </div>
     )}
-    {state.client && <>
-      <CommunityKeySync key={state.accountId} />
-      <ConcordDiagnostics />
-      {children}
-    </>}
+    {state.client && children}
   </>;
-}
-
-function CommunityKeySync() {
-  const state = use$(concordState$);
-  const client = state?.client;
-  const dirty = use$(() => client?.communityListDirty$.pipe(debounceTime(1500)), [client]);
-  if (!dirty || !state) return null;
-  return (
-    <div role="status" className="alert alert-warning fixed bottom-4 right-4 z-50 max-w-sm">
-      <div>
-        <p>Community keys have changes waiting to sync to your other devices.</p>
-        {state.syncError && <p className="text-error">{state.syncError}</p>}
-      </div>
-      <button className="btn btn-sm" disabled={state.syncing} onClick={() => void syncCommunityKeys()}>
-        {state.syncing ? "Syncing…" : "Retry"}
-      </button>
-    </div>
-  );
 }

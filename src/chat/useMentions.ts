@@ -15,6 +15,7 @@ import type { Rumor } from "applesauce-core/helpers";
 import { mentions } from "./mentions";
 import { channelProjection } from "./projection";
 import type { ChatMessage } from "./fold";
+import { useBadgeEntries } from "./badge-messages";
 
 export interface MentionRow {
   id: string;
@@ -31,6 +32,24 @@ const NO_MENTIONS: MentionRow[] = [];
 const NO_ENTRIES: (readonly [string, ChatMessage[]])[] = [];
 
 const SETTLE_MS = 250;
+
+/** Sidebar count only; full mention rows are built when the view is mounted. */
+export function useMentionCount(
+  community: ConcordCommunity | undefined,
+  cid: string | undefined,
+  channelIds: string[],
+  pubkey: string,
+  lastRead: number,
+): number {
+  const entries = useBadgeEntries(community, channelIds, !!cid && !!pubkey);
+  return useMemo(() => {
+    let count = 0;
+    for (const [, messages] of entries) for (const message of messages) {
+      if (message.author !== pubkey && message.ms > lastRead && mentions(message.content, pubkey)) count++;
+    }
+    return count;
+  }, [entries, pubkey, lastRead]);
+}
 
 /**
  * Every visible message mentioning the current user in its current content. Newest-first.

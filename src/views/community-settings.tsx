@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { distinctUntilChanged, map } from "rxjs";
-import { Bug, DoorOpen, Hash, ImagePlus, Landmark, Lock, Network, RefreshCw, Shield, Trash2, Users } from "lucide-react";
+import { Bug, DoorOpen, Hash, ImagePlus, Landmark, Link2, Network, RefreshCw, Shield, Trash2, Users } from "lucide-react";
 import { useNavigate } from "react-router";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { useConcord } from "../hooks/use-concord";
@@ -10,26 +10,29 @@ import { useDevMode } from "../hooks/use-dev-mode";
 import { clearCommunityReadState } from "../services/read-state";
 import { UserAvatar, UserName } from "../components/User";
 import { useCommunityImage, useDecryptedImage } from "../hooks/useDecryptedImage";
-import { useCommunityUserNames, useCommunityUserSearch } from "../hooks/use-user-search";
+import { useCommunityUserSearch } from "../hooks/use-user-search";
 import { PERM } from "@applesauce/concord";
 import { MessageExpiration } from "../components/MessageExpiration";
-import type { BlobPointer, ChannelMetadata, PermName, Role } from "@applesauce/concord";
-import { canChangeMemberRole$, channelMemberPermissions$ } from "../helpers/role-grant-permission";
+import type { BlobPointer, PermName, Role } from "@applesauce/concord";
+import { canChangeMemberRole$ } from "../helpers/role-grant-permission";
 import { compareRoles, isCommunityRole, roleOrderPatch, roleRank } from "../helpers/roles";
 import { hasPerm, isCurrentStaff, parsePermissions } from "@applesauce/concord/helpers";
 import { ConfirmModal } from "../components/modals";
 import { toastError, toastSuccess } from "../services/toasts";
-import { channelRoleId, channelRoster } from "../chat/channel-roles";
 import { CommunityDebugPage } from "../components/dev/CommunityDebug";
 import { CommunityNetworkPage } from "../components/CommunityNetwork";
+import { ChannelsPage } from "./channel-settings/ChannelsPage";
+import { MembersPage } from "./community-members";
+import { InvitesPage, useCanManageInvites } from "./community-invites";
 
-type PageId = "overview" | "roles" | "members" | "channels" | "network" | "advanced" | "debug";
+type PageId = "overview" | "roles" | "members" | "channels" | "invites" | "network" | "advanced" | "debug";
 
-const PAGES: { id: PageId; label: string; icon: ReactNode; devOnly?: boolean }[] = [
+const PAGES: { id: PageId; label: string; icon: ReactNode; devOnly?: boolean; invites?: boolean }[] = [
   { id: "overview", label: "Overview", icon: <Landmark size={18} /> },
   { id: "roles", label: "Roles", icon: <Shield size={18} /> },
   { id: "members", label: "Members", icon: <Users size={18} /> },
   { id: "channels", label: "Channels", icon: <Hash size={18} /> },
+  { id: "invites", label: "Invites", icon: <Link2 size={18} />, invites: true },
   { id: "network", label: "Network", icon: <Network size={18} /> },
   { id: "advanced", label: "Advanced", icon: <RefreshCw size={18} />, devOnly: true },
   { id: "debug", label: "Debug", icon: <Bug size={18} />, devOnly: true },
@@ -69,10 +72,8 @@ const PERM_LABELS: Record<PermName, string> = {
 // which would re-render the roles and channels UI on every message. These stable
 // empties keep a slice's pre-fold value from being a fresh identity each render.
 const NO_ROLES: Role[] = [];
-const NO_CHANNELS: ChannelMetadata[] = [];
 const NO_MEMBERS: ReadonlySet<string> = new Set();
 const NO_GRANTS: ReadonlyMap<string, string[]> = new Map();
-const NO_CHANNEL_PERMISSIONS = { add: NO_MEMBERS, remove: NO_MEMBERS };
 
 /** Full-page community settings, with a sub-page per admin area. */
 export function CommunitySettingsView({
@@ -94,7 +95,9 @@ export function CommunitySettingsView({
   // Advanced (Refounding etc.) and Debug are developer-only areas — hide them from
   // the nav, and refuse to render them via a direct URL, unless dev mode is on.
   const devMode = useDevMode();
-  const visiblePages = devMode ? PAGES : PAGES.filter((p) => !p.devOnly);
+  // Invites is for members who can mint links or still hold links of their own.
+  const canManageInvites = useCanManageInvites(cid);
+  const visiblePages = PAGES.filter((p) => (devMode || !p.devOnly) && (canManageInvites || !p.invites));
   // Fall back to the overview page for an unknown/empty/hidden page value.
   const page: PageId = visiblePages.some((p) => p.id === pageParam) ? (pageParam as PageId) : "overview";
 
@@ -122,12 +125,13 @@ export function CommunitySettingsView({
         ))}
       </nav>
       <div className="flex-1 relative overflow-y-auto p-10 max-md:px-4 max-md:py-6">
-        <div className={page === "debug" ? "w-full" : "max-w-[640px]"}>
+        <div className={page === "debug" ? "w-full" : page === "members" || page === "channels" || page === "invites" ? "max-w-[880px]" : "max-w-[640px]"}>
           {page !== "debug" && <ControlKeyNotice cid={cid} />}
           {page === "overview" && <OverviewPage cid={cid} isOwner={isOwner} onClose={onClose} />}
           {page === "roles" && <RolesPage cid={cid} />}
           {page === "members" && <MembersPage cid={cid} />}
           {page === "channels" && <ChannelsPage cid={cid} />}
+          {page === "invites" && <InvitesPage cid={cid} />}
           {page === "network" && <CommunityNetworkPage cid={cid} />}
           {page === "advanced" && <AdvancedPage cid={cid} />}
           {page === "debug" && <CommunityDebugPage cid={cid} />}
@@ -668,406 +672,6 @@ function RoleGrantButton({ cid, member, roleId, busy, onClick, children, classNa
   const allowed = use$(() => community && canChangeMemberRole$(community, member, roleId), [community, member, roleId]) ?? false;
   if (!allowed) return null;
   return <button className={className} disabled={busy} onClick={onClick}>{children}</button>;
-}
-
-function UnbanButton({ cid, member }: { cid: string; member: string }) {
-  const community = useCommunity(cid);
-  const allowed = use$(() => community?.canModerate$(member, PERM.BAN), [community, member]) ?? false;
-  const dissolved = use$(community?.dissolved$) ?? false;
-  if (!allowed || dissolved) return null;
-  return <button className="btn btn-ghost btn-sm" onClick={() => {
-    void Promise.resolve().then(() => community?.admin.unban(member)).catch((e: unknown) => toastError(e, "Unban failed"));
-  }}>Unban</button>;
-}
-
-// ---- Members -------------------------------------------------------------
-
-/**
- * One member's row. The authority to act on *this* member is asked per row via
- * `canModerate$`, which folds in both halves of the CORD-04 rule — hold the bit
- * AND strictly outrank the target — plus the fact that you never outrank
- * yourself. That covers the owner (position 0, so nobody outranks them) without
- * a separate isOwner guard, and it re-emits if a role grant changes the answer.
- */
-function MemberRow({
-  cid,
-  member,
-  serverRoles,
-  banned,
-  canManageRoles,
-  onBan,
-}: {
-  cid: string;
-  member: string;
-  serverRoles: Role[];
-  banned: boolean;
-  canManageRoles: boolean;
-  onBan: () => void;
-}) {
-  const community = useCommunity(cid);
-  const dissolved = use$(community?.dissolved$) ?? false;
-  const grants = use$(community?.grants$) ?? NO_GRANTS;
-  const canKick = use$(() => community?.canModerate$(member, PERM.KICK), [community, member]) ?? false;
-  const canBan = use$(() => community?.canModerate$(member, PERM.BAN), [community, member]) ?? false;
-  const canGrantRoles = use$(() => community?.canModerate$(member, PERM.MANAGE_ROLES), [community, member]) ?? false;
-  const isOwner = member === community?.material.owner;
-  const held = new Set(grants.get(member) ?? []);
-  // kick/ban now refuse locally, before publishing, when the caller doesn't
-  // strictly outrank the target — so these have to report rather than reject
-  // into nothing. canModerate$ should already have hidden the button, but the
-  // fold can move between render and click.
-  const guard = (action: () => Promise<unknown> | undefined) => () => {
-    void Promise.resolve().then(action).catch((e: unknown) => toastError(e, "Action failed"));
-  };
-
-  return (
-    <div className="flex items-center gap-2.5 p-2 rounded-lg hover:bg-base-200 flex-wrap max-sm:items-start">
-      <UserAvatar pubkey={member} />
-      <div>
-        <div className="font-medium">
-          <UserName pubkey={member} />
-        </div>
-        {isOwner && <span className="badge badge-warning badge-sm">Owner</span>}
-      </div>
-      <div className="ml-auto flex gap-1.5 max-sm:ml-[42px] max-sm:w-[calc(100%-42px)] max-sm:flex-wrap max-sm:justify-end">
-        {canKick && canGrantRoles && !dissolved && (
-          <button className="btn btn-ghost btn-sm" onClick={guard(() => community?.admin.kick(member))}>
-            Kick
-          </button>
-        )}
-        {canBan && !dissolved && (banned || held.size === 0 || canGrantRoles) &&
-          (banned ? (
-            <button className="btn btn-ghost btn-sm" onClick={guard(() => community?.admin.unban(member))}>
-              Unban
-            </button>
-          ) : (
-            <button className="btn btn-error btn-sm" onClick={onBan}>
-              Ban
-            </button>
-          ))}
-      </div>
-      {!isOwner && canManageRoles && canGrantRoles && serverRoles.length > 0 && (
-        <div className="w-full flex gap-1.5 flex-wrap pl-[42px] max-sm:pl-0">
-          {serverRoles.map((r) => {
-            const on = held.has(r.role_id);
-            return (
-              <RoleGrantButton
-                key={r.role_id}
-                cid={cid} member={member} roleId={r.role_id}
-                className={`badge badge-sm cursor-pointer ${on ? "badge-primary" : "badge-ghost"}`}
-                onClick={guard(async () => {
-                  const next = new Set(held);
-                  if (on) next.delete(r.role_id);
-                  else next.add(r.role_id);
-                  await community?.admin.grantRoles(member, [...next]);
-                })}
-              >
-                {r.name}
-              </RoleGrantButton>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function MembersPage({ cid }: { cid: string }) {
-  const community = useCommunity(cid);
-  const members = use$(community?.members$) ?? NO_MEMBERS;
-  const roles = use$(community?.roles$) ?? NO_ROLES;
-  const banlist = use$(community?.banlist$) ?? NO_MEMBERS;
-  const dissolved = use$(community?.dissolved$) ?? false;
-  // Whether the caller holds the bit at all, which gates the section. Whether they
-  // may use it on a *particular* member is that row's own canModerate$ question.
-  const canBanAny = (use$(() => community?.can$(PERM.BAN), [community]) ?? false) && !dissolved;
-  const canManageRoles = (use$(() => community?.can$(PERM.MANAGE_ROLES), [community]) ?? false) && !dissolved;
-  const serverRoles = roles.filter(isCommunityRole).sort(compareRoles);
-  const [banTarget, setBanTarget] = useState<string | null>(null);
-  const grants = use$(community?.grants$) ?? NO_GRANTS;
-  const canBanTarget = use$(() => community && banTarget ? community.canModerate$(banTarget, PERM.BAN) : undefined, [community, banTarget]) ?? false;
-  const canStripBanTarget = use$(() => community && banTarget ? community.canModerate$(banTarget, PERM.MANAGE_ROLES) : undefined, [community, banTarget]) ?? false;
-  const canCompleteBan = canBanTarget && (!banTarget || !grants.get(banTarget)?.length || canStripBanTarget);
-
-  const doBan = async (member: string) => {
-    // 1. Soft ban: banlist + strip roles (CORD-04). Refuses locally if we don't
-    //    strictly outrank the target, before anything is published. Skipped when
-    //    they're already banned, so pressing Ban again after a failed step 2 just
-    //    retries the refounding.
-    if (!banlist.has(member)) await community?.admin.ban(member);
-    // 2. Hard enforcement: Refound to sever the banned member's keys from
-    //    the control plane and every channel (CORD-06 §3). keep = everyone
-    //    still in the community except the banned member.
-    const keep = [...members].filter((m) => m !== member);
-    try {
-      await community?.admin.refound({ keep, exclude: [member] });
-    } catch (e) {
-      // The refounding is all-or-nothing and needs a strict majority of the
-      // configured protocol relays to ack — a silent relay counts against it. The
-      // soft ban above has already landed, so say what did and didn't happen
-      // rather than letting the raw quorum error read as "nothing happened".
-      console.warn("Refounding after ban failed", e);
-      throw new Error(
-        "They're banned, but we couldn't finish removing their access because not enough " +
-          "servers responded. Until this succeeds they can still read new messages. " +
-          "Check your connection and press Ban again to retry.",
-        { cause: e },
-      );
-    }
-  };
-
-  return (
-    <>
-      <h2 className="text-2xl font-bold mb-1">Members</h2>
-      <p className="text-sm opacity-70 leading-relaxed mb-5">Everyone in the community. Assign roles, or kick and ban members.</p>
-      {[...members].map((m) => (
-        <MemberRow
-          key={m}
-          cid={cid}
-          member={m}
-          serverRoles={serverRoles}
-          banned={banlist.has(m)}
-          canManageRoles={canManageRoles}
-          onBan={() => setBanTarget(m)}
-        />
-      ))}
-      {members.size === 0 && <p className="text-sm opacity-70 leading-relaxed mb-5">No members yet.</p>}
-      {banlist.size > 0 && (
-        <>
-          <h2 className="text-2xl font-bold mb-1 mt-6">Banned members</h2>
-          <p className="text-sm opacity-70 leading-relaxed mb-5">
-            Banned members can't rejoin. Unbanning doesn't add them back: send them a new invite
-            to let them in again. They won't see messages from before they were banned.
-          </p>
-          {[...banlist].sort().map((m) => (
-            <div key={m} className="flex items-center gap-2.5 p-2 rounded-lg hover:bg-base-200 max-sm:flex-wrap">
-              <UserAvatar pubkey={m} />
-              <div>
-                <div className="font-medium">
-                  <UserName pubkey={m} />
-                </div>
-                <span className="badge badge-error badge-sm">
-                  Banned
-                </span>
-              </div>
-              <div className="ml-auto max-sm:ml-[42px] max-sm:w-[calc(100%-42px)] max-sm:text-right">
-                {canBanAny && <UnbanButton cid={cid} member={m} />}
-              </div>
-            </div>
-          ))}
-        </>
-      )}
-      {banTarget && canBanAny && canCompleteBan && (
-        <ConfirmModal
-          title="Ban member"
-          danger
-          confirmLabel="Ban"
-          onClose={() => setBanTarget(null)}
-          onConfirm={async () => {
-            await doBan(banTarget);
-          }}
-          body={
-            <>
-              <p>
-                <UserName pubkey={banTarget} /> will be removed from the community, lose their
-                roles, and be blocked from rejoining. They lose access to every channel and call
-                from now on.
-              </p>
-              <p className="text-sm opacity-70 leading-relaxed">
-                Everyone else's access is renewed automatically, so other members may see a brief
-                re-sync.
-              </p>
-            </>
-          }
-        />
-      )}
-    </>
-  );
-}
-
-// ---- Channels (private-channel membership) -------------------------------
-
-function ChannelsPage({ cid }: { cid: string }) {
-  const community = useCommunity(cid);
-  const channels = use$(community?.channelViews$) ?? NO_CHANNELS;
-  const roles = use$(community?.roles$) ?? NO_ROLES;
-  const members = use$(community?.members$) ?? NO_MEMBERS;
-  const grants = use$(community?.grants$) ?? NO_GRANTS;
-  const dissolved = use$(community?.dissolved$) ?? false;
-  const canManage = (use$(() => community?.can$(PERM.MANAGE_CHANNELS), [community]) ?? false) && !dissolved;
-  const owner = community?.material.owner ?? "";
-  // Display names for the "Add a member…" <select>, whose <option>s can't host <UserName>.
-  const memberNames = useCommunityUserNames(community);
-  // `channels$` is already live-only, so a deleted channel never reaches here.
-  const privateChannels = channels.filter((c) => c.private);
-  const [busy, setBusy] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
-  const [kickTarget, setKickTarget] = useState<{ channelId: string; member: string; name: string } | null>(null);
-  const canKickTarget = use$(() => community && kickTarget
-    ? channelMemberPermissions$(community, kickTarget.channelId).pipe(map((permissions) => permissions.remove.has(kickTarget.member)))
-    : undefined, [community, kickTarget]) ?? false;
-
-  async function addMember(channelId: string, member: string) {
-    if (!community) return;
-    setBusy(true);
-    try {
-      // Grant the channel-scoped role first (the observable roster), then deliver
-      // the current channel key — CORD-03 "delivered on grant", no rotation.
-      const rid = channelRoleId(channelId, roles);
-      if (rid) {
-        const next = new Set(grants.get(member) ?? []);
-        next.add(rid);
-        await community.admin.grantRoles(member, [...next]);
-      }
-      await community.admin.grantChannelAccess(channelId, member);
-    } catch (e) {
-      toastError(e, "Failed to add member");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function kickMember(channelId: string, member: string) {
-    if (!community) return;
-    // Remove them from the roster, then rekey the channel excluding them — the
-    // only removal that enforces (CORD-06). rotateChannel requires we outrank them.
-    const rid = channelRoleId(channelId, roles);
-    if (rid) {
-      const next = new Set(grants.get(member) ?? []);
-      next.delete(rid);
-      await community.admin.grantRoles(member, [...next]);
-    }
-    const keep = channelRoster(channelId, owner, roles, members, grants).filter((m) => m !== member);
-    await community.admin.rotateChannel(channelId, { keep, exclude: [member] });
-  }
-
-  return (
-    <>
-      <h2 className="text-2xl font-bold mb-1">Channels</h2>
-      <p className="text-sm opacity-70 leading-relaxed mb-5">
-        Private channels and who can read them. Removing someone stops them from reading anything
-        sent afterward.
-      </p>
-      {privateChannels.length === 0 && (
-        <p className="text-sm opacity-70 leading-relaxed mb-5">
-          No private channels yet. Create one from the sidebar (check “Private channel”).
-        </p>
-      )}
-      {privateChannels.map((ch) => {
-        const roster = channelRoster(ch.channel_id, owner, roles, members, grants);
-        const rosterSet = new Set(roster);
-        const outsiders = [...members]
-          .filter((m) => !rosterSet.has(m))
-          .map((m) => ({ pubkey: m, name: memberNames.get(m) ?? "Loading…" }))
-          .sort((a, b) => a.name.localeCompare(b.name));
-        return (
-          <ChannelMembershipControls key={ch.channel_id} cid={cid} channelId={ch.channel_id}>
-          {(permissions) => <div className="mb-7">
-            <div className="flex items-center gap-2 mb-2 flex-wrap">
-              <Lock size={16} />
-              <strong>{ch.name}</strong>
-              <span className="text-sm opacity-70">
-                {roster.length} member{roster.length === 1 ? "" : "s"}
-              </span>
-              {canManage && (
-                <button
-                  className="btn btn-error btn-sm ml-auto max-sm:ml-0"
-                  onClick={() => setDeleteTarget({ id: ch.channel_id, name: ch.name })}
-                >
-                  <Trash2 size={14} /> Delete
-                </button>
-              )}
-            </div>
-            {roster.map((m) => (
-              <div key={m} className="flex items-center gap-2.5 p-2 rounded-lg hover:bg-base-200 max-sm:flex-wrap">
-                <UserAvatar pubkey={m} />
-                <div>
-                  <div className="font-medium">
-                    <UserName pubkey={m} />
-                  </div>
-                  {m === owner && <span className="badge badge-warning badge-sm">Owner</span>}
-                </div>
-                {canManage && permissions.remove.has(m) && m !== owner && (
-                  <div className="ml-auto max-sm:ml-[42px] max-sm:w-[calc(100%-42px)] max-sm:text-right">
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      disabled={busy}
-                      onClick={() => setKickTarget({ channelId: ch.channel_id, member: m, name: ch.name })}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
-            {canManage && outsiders.some((m) => permissions.add.has(m.pubkey)) && (
-              <div className="mt-2">
-                <select
-                  className="select select-bordered w-full"
-                  value=""
-                  disabled={busy}
-                  onChange={(e) => {
-                    if (e.target.value) void addMember(ch.channel_id, e.target.value);
-                  }}
-                >
-                  <option value="">Add a member…</option>
-                  {outsiders.filter((m) => permissions.add.has(m.pubkey)).map((m) => (
-                    <option key={m.pubkey} value={m.pubkey}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>}
-          </ChannelMembershipControls>
-        );
-      })}
-      {deleteTarget && canManage && (
-        <ConfirmModal
-          title={`Delete #${deleteTarget.name}`}
-          danger
-          confirmLabel="Delete channel"
-          onClose={() => setDeleteTarget(null)}
-          onConfirm={async () => {
-            await community?.admin.deleteChannel(deleteTarget.id);
-          }}
-          body={
-            <p>
-              Delete <strong>#{deleteTarget.name}</strong> for everyone. Its message history stops
-              syncing and the channel disappears from the sidebar. This cannot be undone.
-            </p>
-          }
-        />
-      )}
-      {kickTarget && canManage && canKickTarget && (
-        <ConfirmModal
-          title="Remove from channel"
-          danger
-          confirmLabel="Remove"
-          onClose={() => setKickTarget(null)}
-          onConfirm={async () => {
-            await kickMember(kickTarget.channelId, kickTarget.member);
-          }}
-          body={
-            <p>
-              Remove <UserName pubkey={kickTarget.member} /> from <strong>#{kickTarget.name}</strong>?
-              They keep the messages they've already seen, but can't read anything sent afterward.
-            </p>
-          }
-        />
-      )}
-    </>
-  );
-}
-
-function ChannelMembershipControls({ cid, channelId, children }: {
-  cid: string; channelId: string;
-  children: (permissions: { add: ReadonlySet<string>; remove: ReadonlySet<string> }) => ReactNode;
-}) {
-  const community = useCommunity(cid);
-  const permissions = use$(() => community && channelMemberPermissions$(community, channelId), [community, channelId]) ?? NO_CHANNEL_PERMISSIONS;
-  return children(permissions);
 }
 
 // ---- Advanced (testing/debug actions) ------------------------------------

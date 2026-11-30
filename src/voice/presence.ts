@@ -2,7 +2,7 @@
 //
 // applesauce-concord ships no CORD-07 *runtime*: it exposes the key derivations
 // (voiceKeysFor / voiceSenderKey) and the VOICE_PRESENCE_KIND constant, and its
-// ingest funnel delivers presence rumors into the channel's plane store — but the
+// ingest funnel delivers presence rumors through the channel's ephemeral$ — but the
 // broker-token flow, presence fold, and sole-claimant verification are left to the
 // client, so they live here.
 //
@@ -21,7 +21,7 @@
 // `broker` tag on live presence is the rendezvous hint (§5).
 
 import { sha256 } from "@noble/hashes/sha2.js";
-import { finalizeEvent } from "nostr-tools";
+import { getCryptoBackend } from "@applesauce/concord/helpers";
 
 import { fromHex, toHex, utf8 } from "../helpers/bytes";
 import type { Rumor } from "applesauce-core/helpers";
@@ -110,7 +110,7 @@ export interface AvToken {
  * in the Authorization header; it never touches a relay.
  */
 export function signAvGrant(voice: GroupKey, url: string): string {
-  const event = finalizeEvent(
+  const event = getCryptoBackend().finalizeEvent(
     {
       kind: HTTP_AUTH_KIND,
       content: "",
@@ -187,7 +187,7 @@ export function presenceTags(status: "joined" | "left", identity?: string, broke
 /**
  * Parse a kind-23313 rumor into a presence entry. The channel/epoch binding is
  * checked by the package's receive funnel before the rumor ever reaches the
- * channel store (CORD-03), so this only validates the presence shape. Returns
+ * channel signal stream (CORD-03), so this only validates the presence shape. Returns
  * null for malformed entries.
  */
 export function parsePresence(rumor: Rumor): VoicePresenceEntry | null {

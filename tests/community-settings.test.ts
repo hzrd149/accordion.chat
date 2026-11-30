@@ -4,29 +4,39 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { BehaviorSubject, combineLatest, firstValueFrom, map, of } from "rxjs";
 import type { Observable } from "rxjs";
 import { PERM } from "@applesauce/concord";
-import type { ConcordCommunity, Role } from "@applesauce/concord";
+import type { ConcordCommunity, ConcordInviteLink, Role } from "@applesauce/concord";
 import { canChangeMemberRole$, channelMemberPermissions$ } from "../src/helpers/role-grant-permission";
 
-const context = vi.hoisted(() => ({ community: undefined as unknown, owner: false, imageReason: undefined as string | undefined }));
+const context = vi.hoisted(() => ({ client: undefined as unknown, community: undefined as unknown, owner: false, imageReason: undefined as string | undefined }));
 vi.mock("../src/hooks/use-community", () => ({ useCommunity: () => context.community }));
-vi.mock("../src/hooks/use-concord", () => ({ useConcord: () => ({ leave: vi.fn() }) }));
+vi.mock("../src/hooks/use-concord", () => ({ useConcord: () => context.client }));
 vi.mock("../src/hooks/use-dev-mode", () => ({ useDevMode: () => true }));
 vi.mock("../src/hooks/useDecryptedImage", () => ({
   useDecryptedImage: () => null,
   useCommunityImage: () => ({ src: null, reason: context.imageReason }),
 }));
 vi.mock("../src/hooks/use-user-search", () => ({
-  useCommunityUserSearch: () => ({ search: () => [] }),
+  useCommunityUserSearch: () => ({ search: () => [], version: 0 }),
   useCommunityUserNames: () => new Map(),
 }));
 vi.mock("../src/services/read-state", () => ({ clearCommunityReadState: vi.fn() }));
+vi.mock("../src/chat/useUnread", () => ({ useUnreadCounts: () => ({}) }));
+vi.mock("../src/hooks/use-channel-roster", () => ({ useChannelRoster: () => ({ fold: { present: [], claims: new Map() }, roster: [] }) }));
 vi.mock("../src/services/toasts", () => ({ toastError: vi.fn(), toastSuccess: vi.fn() }));
 vi.mock("../src/components/User", () => ({ UserAvatar: () => null, UserName: () => "Member" }));
-vi.mock("../src/components/modals", () => ({ ConfirmModal: () => null }));
+vi.mock("../src/components/modals", () => ({ ConfirmModal: () => null, Modal: ({ children }: { children: unknown }) => children }));
+vi.mock("../src/services/user-search", () => ({ userIndexFor: () => ({ list: () => [] }) }));
 vi.mock("../src/components/dev/CommunityDebug", () => ({ CommunityDebugPage: () => null }));
 vi.mock("../src/nostr", () => ({ pool: { relay: () => ({
   information$: of(undefined), icon$: of(undefined), connected$: of(false),
 }) } }));
+vi.mock("../src/services/invite-host", () => ({
+  INVITE_HOST_PRESETS: [{ id: "this", label: "This app" }],
+  inviteHost$: of("this"),
+  inviteHostBase: () => "https://example.com",
+  rehostInviteUrl: (url: string) => url,
+  setInviteHost: vi.fn(),
+}));
 vi.mock("react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("applesauce-react/hooks", () => ({
   useActiveAccount: () => ({ pubkey: context.owner ? "owner" : "viewer" }),
@@ -40,6 +50,8 @@ vi.mock("applesauce-react/hooks", () => ({
 }));
 
 import { CommunitySettingsView } from "../src/views/community-settings";
+import { MemberDetail } from "../src/views/community-members";
+import { ChannelAccess } from "../src/views/channel-settings/ChannelAccess";
 
 function role(id: string, position: number, channel = false): Role {
   return {
@@ -66,6 +78,8 @@ function fixture() {
     can$: (perm: bigint, position = 0xffffffff) => combineLatest([permissions, rank]).pipe(
       map(([bits, currentRank]) => (bits & perm) !== 0n && currentRank < position),
     ),
+    inviteLinks$: of(new Set(["signer-mine", "signer-other"])),
+    inviteRefreshStatus$: of({ failures: [] }),
     canModerate$: (member: string, perm: bigint) => combineLatest([permissions, targets]).pipe(
       map(([bits, currentTargets]) => (bits & perm) !== 0n && currentTargets.has(member)),
     ),
@@ -73,13 +87,47 @@ function fixture() {
   return { community, permissions, rank, targets, roles, grants, channels, dissolved };
 }
 
+function invite(token: string, extra: Partial<ConcordInviteLink> = {}): ConcordInviteLink {
+  return {
+    token, signerSk: "sk", signerPubkey: `signer-${token}`, communityId: "community",
+    url: `https://example.com/invite/naddr#${token}`, createdAt: 1_700_000_000, revoked: false, ...extra,
+  };
+}
+
+function clientFixture() {
+  const entries = new BehaviorSubject<ConcordInviteLink[]>([]);
+  const client = {
+    leave: vi.fn(),
+    invites: {
+      entries$: entries, live$: entries.pipe(map((list) => list.filter((i) => !i.revoked))),
+      status$: of({}), dirty$: of(false), event$: of(undefined),
+      unlock: vi.fn(), refresh: vi.fn(), save: vi.fn(), revoke: vi.fn(), create: vi.fn(),
+    },
+  };
+  return { client, entries };
+}
+
 let state: ReturnType<typeof fixture>;
+let invites: ReturnType<typeof clientFixture>;
 beforeEach(() => {
   state = fixture();
+  invites = clientFixture();
+  context.client = invites.client;
   context.community = state.community;
   context.owner = false;
   context.imageReason = undefined;
 });
+
+function renderMember(member: string) {
+  return renderToStaticMarkup(createElement(MemberDetail, { cid: "community", member, onClose: vi.fn() }));
+}
+
+function renderAccess(accessible = true) {
+  return renderToStaticMarkup(createElement(ChannelAccess, {
+    cid: "community", rolesV2: false, canManage: true,
+    channel: { channel_id: "private", name: "Private", private: true, accessible, view: "chat" },
+  }));
+}
 
 function render(page: string) {
   return renderToStaticMarkup(createElement(CommunitySettingsView, {
@@ -134,7 +182,8 @@ describe("community settings visibility", () => {
   });
 
   it("keeps members, channels, network and advanced read-only without permission", () => {
-    expect(render("members")).not.toMatch(/>Kick<|>Ban<|>Unban<|<input/);
+    expect(render("members")).not.toMatch(/>Kick<|>Ban<|>Unban</);
+    expect(renderMember("junior")).not.toMatch(/>Kick<|>Ban<|>Unban<|>Time out<|<input|<select/);
     expect(render("channels")).not.toMatch(/<select|>Remove<|Delete<\/button/);
     expect(render("network")).not.toMatch(/<input|Save changes|title="Remove"/);
     expect(render("advanced")).not.toContain(">Rotate epoch</button>");
@@ -151,51 +200,125 @@ describe("community settings visibility", () => {
 
   it("checks the banned member's rank before offering Unban", () => {
     state.permissions.next(PERM.BAN);
-    expect(render("members")).not.toContain(">Unban</button>");
+    expect(renderMember("banned")).not.toContain(">Unban</button>");
     state.targets.next(new Set(["banned"]));
-    expect(render("members")).toContain(">Unban</button>");
+    expect(renderMember("banned")).toContain(">Unban</button>");
   });
 
   it("does not offer a kick or role-stripping ban without Manage Roles", () => {
     state.permissions.next(PERM.KICK | PERM.BAN);
-    const html = render("members");
+    const html = renderMember("junior");
     expect(html).not.toContain(">Kick</button>");
     expect(html).not.toContain(">Ban</button>");
     state.permissions.next(PERM.KICK | PERM.BAN | PERM.MANAGE_ROLES);
-    expect(render("members")).toContain(">Kick</button>");
-    expect(render("members")).toContain(">Ban</button>");
+    expect(renderMember("junior")).toContain(">Kick</button>");
+    expect(renderMember("junior")).toContain(">Ban</button>");
+  });
+
+  it("lists members with their roles and standing on the overview", () => {
+    const html = render("members");
+    expect(html).toContain("All members — 5");
+    expect(html).toContain("senior-role");
+    expect(html).not.toContain("channel-role"); // channel access roles aren't community roles
+  });
+
+  it("offers timeouts and nicknames only with their permissions", () => {
+    expect(renderMember("junior")).not.toMatch(/>Time out<\/button>|Community-specific display name/);
+    state.permissions.next(PERM.MODERATE_MEMBERS | PERM.MANAGE_NICKNAMES);
+    const html = renderMember("junior");
+    expect(html).toContain(">Time out</button>");
+    expect(html).toContain("Community-specific display name");
+    expect(renderMember("senior")).not.toMatch(/>Time out<\/button>|Community-specific display name/);
+  });
+
+  it("shows members without Manage Channels a read-only channel dashboard", () => {
+    const html = render("channels");
+    expect(html).toContain("Private");
+    expect(html).toContain("Pick one to jump in");
+    expect(html).not.toMatch(/New channel|Move .* up/);
+  });
+
+  it("shows the channel manager with Manage Channels", () => {
+    state.permissions.next(PERM.MANAGE_CHANNELS);
+    const html = render("channels");
+    expect(html).toContain("New channel");
+    expect(html).toContain("Move Private up");
+    expect(html).not.toContain("New category"); // categories need Roles v2
   });
 
   it("does not show removal of senior members or self in private channels", () => {
     state.permissions.next(PERM.MANAGE_CHANNELS | PERM.MANAGE_ROLES);
-    const html = render("channels");
+    const html = renderAccess();
     expect((html.match(/>Remove<\/button>/g) ?? []).length).toBe(1);
-    expect(html).not.toContain("<select"); // outsiders cannot receive a Role Grant
+    expect(html).not.toContain("Add someone"); // outsiders cannot receive a Role Grant
   });
 
   it("does not show membership controls for channels without a held key", () => {
     state.permissions.next(PERM.MANAGE_CHANNELS | PERM.MANAGE_ROLES);
     state.channels.next([{ channel_id: "private", name: "Private", private: true, accessible: false }]);
-    expect(render("channels")).not.toMatch(/<select|>Remove<\/button>/);
+    expect(renderAccess(false)).not.toMatch(/Add someone|>Remove<\/button>/);
   });
 
-  it("offers only eligible members when adding to a private channel", () => {
+  it("offers only eligible members when adding to a private channel", async () => {
     state.permissions.next(PERM.MANAGE_CHANNELS | PERM.MANAGE_ROLES);
     state.targets.next(new Set(["junior", "outsider"]));
-    const html = render("channels");
-    expect(html).toContain("<select");
-    expect(html).toContain('value="outsider"');
-    expect(html).not.toContain('value="senior"');
-    expect(html).not.toContain('value="viewer"');
+    expect(renderAccess()).toContain("Add someone");
+    const { add } = await firstValueFrom(channelMemberPermissions$(state.community, "private"));
+    expect(add.has("outsider")).toBe(true);
+    expect(add.has("senior")).toBe(false);
+    expect(add.has("viewer")).toBe(false);
   });
 
   it("hides mutations in dissolved communities, even for the owner", () => {
     context.owner = true;
     state.permissions.next(Object.values(PERM).reduce((a, b) => a | b, 0n));
     state.dissolved.next(true);
-    for (const page of ["overview", "roles", "members", "channels", "network", "advanced"]) {
+    expect(renderMember("junior")).not.toMatch(/<input|<select|>Kick<|>Ban<|>Unban<|>Time out</);
+    for (const page of ["overview", "roles", "channels", "network", "advanced"]) {
       expect(render(page)).not.toMatch(/<input|<textarea|<select|Save changes|Dissolve community|>Unban<|>Remove<|>Rotate epoch<\/button>/);
     }
+  });
+});
+
+describe("invite link settings", () => {
+  it("hides the Invites page from members who cannot create links and hold none", () => {
+    expect(render("overview")).not.toContain(">Invites<");
+    expect(render("invites")).not.toContain("Invite links");
+  });
+
+  it("lists own links with counts, exception badges and the community's public state", () => {
+    state.permissions.next(PERM.CREATE_INVITE);
+    invites.entries.next([
+      invite("mine", { label: "Reddit", channels: ["private"] }),
+      invite("lost", { label: "Unregistered" }),
+      invite("old", { label: "Old", expiresAt: 1_000 }),
+      invite("gone", { label: "Gone", revoked: true }),
+      invite("elsewhere", { communityId: "another" }),
+    ]);
+    const html = render("invites");
+    expect(html).toContain(">Invites<");
+    expect(html).toContain("New invite");
+    expect(html).toContain("Reddit");
+    expect(html).toContain("Includes Private");
+    expect(html).toContain("Not registered");
+    expect(html).toContain("Public community.");
+    expect(html).toContain("1 link by other members");
+    expect(html).toContain("Clean up 1 expired link");
+    // The default Active tab leaves expired and revoked links out of the list.
+    expect(html).not.toContain(">Old<");
+    expect(html).not.toContain(">Gone<");
+    expect(html).not.toContain("Expires soon");
+    // Rows stay a single full-size control; per-link actions live in the detail dialog.
+    expect(html.slice(html.indexOf("Invite links"))).not.toMatch(/btn-xs|btn-sm|checkbox-sm|select-sm|input-sm|tabs-sm/);
+  });
+
+  it("keeps own links listed without Create Invites, but offers no minting", () => {
+    invites.entries.next([invite("mine", { label: "Reddit" })]);
+    const html = render("invites");
+    expect(html).toContain(">Invites<");
+    expect(html).toContain("Reddit");
+    expect(html).toContain("Copy link");
+    expect(html).not.toContain("New invite");
   });
 });
 

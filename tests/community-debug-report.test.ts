@@ -16,12 +16,12 @@ describe("community debug report", () => {
     expect(JSON.parse(out).community_id).toBe("cid");
   });
 
-  it("keeps public diagnostic scope ids and serializes errors", () => {
+  it("keeps current operation status grouped by its owner", () => {
     const log = diagnosticsSnapshot("cid", [
-      { at: 0, kind: "background", d: { stage: "plane-publish", plane: "control", key: "chan1", error: new Error("boom", { cause: "relay down" }) } },
-    ] as never);
+      { owner: "ingestion", status: { state: "error", plane: "control", scope_id: "chan1" } },
+    ]);
     const out = JSON.parse(toClipboard(log));
-    expect(out[0]).toMatchObject({ scope_id: "chan1", plane: "control", error: "Error: boom (cause: relay down)" });
+    expect(out[0]).toMatchObject({ owner: "ingestion", status: { state: "error", scope_id: "chan1", plane: "control" } });
   });
 
   it("formats unknown errors", () => {

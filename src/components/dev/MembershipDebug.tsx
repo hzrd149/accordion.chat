@@ -21,6 +21,7 @@ import {
 } from "@applesauce/concord/helpers";
 import { ChevronRight } from "lucide-react";
 import { useCommunity } from "../../hooks/use-community";
+import { observePlaneRumors } from "../../services/concord-envelopes";
 import { stringify, dateTime, type EpochAudit } from "../../helpers/concord-history";
 import { toClipboard } from "../../helpers/community-debug-report";
 import { formatTime } from "../../helpers/util";
@@ -223,7 +224,7 @@ export function MembershipDebug({ cid, audits = [] }: { cid: string; audits?: Ep
   const community = useCommunity(cid);
   const self = useActiveAccount()?.pubkey;
   const state = use$(() => community?.state$, [community]) as CommunityState | undefined;
-  const guestbook = (use$(() => community?.guestbookStore.timeline([{}]), [community]) as Rumor[] | undefined) ?? NO_RUMORS;
+  const guestbook = (use$(() => observePlaneRumors(community, "guestbook"), [community]) as Rumor[] | undefined) ?? NO_RUMORS;
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("rank");
   const [query, setQuery] = useState("");

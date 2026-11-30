@@ -1,5 +1,5 @@
-import { ConcordClient, Databases, Drafts, Media, logger } from "@applesauce/concord";
-import type { ConcordDiagnostic } from "@applesauce/concord";
+import { ConcordClient, Drafts, Media, logger } from "@applesauce/concord";
+import type { ConcordCommunity } from "@applesauce/concord";
 import { BehaviorSubject, distinctUntilChanged, map, Subscription } from "rxjs";
 import { accounts, eventStore, pool } from "../nostr";
 import { createConcordUploader } from "../helpers/concord-uploader";
@@ -12,6 +12,7 @@ import { observeSigner } from "./signer-activity";
 import { observeConcordSync } from "./concord-sync-activity";
 import { registerAccountResource } from "./account-lifecycle";
 import { attachMediaGc, createMediaTransport, retireLegacyImageCache } from "./concord-media";
+import { createConcordEnvelopeFactory } from "./concord-envelopes";
 
 export interface ConcordState {
   client: ConcordClient | null;
@@ -20,14 +21,10 @@ export interface ConcordState {
   error?: string;
   syncing: boolean;
   syncError?: string;
-  diagnostics: ConcordDiagnostic[];
-  cleanup: ConcordDiagnostic[];
-  retryingCleanup: boolean;
-  cleanupError?: string;
 }
 
 const emptyState = (): ConcordState => ({
-  client: null, status: "idle", syncing: false, diagnostics: [], cleanup: [], retryingCleanup: false,
+  client: null, status: "idle", syncing: false,
 });
 const state = new BehaviorSubject<ConcordState>(emptyState());
 export const concordState$ = state.asObservable();
@@ -87,7 +84,7 @@ function openSession(account: NonNullable<typeof accounts.active>) {
   let client: ConcordClient | undefined;
   let owner: Session | undefined;
   let close: (() => Promise<void>) | undefined;
-  let drains: Promise<void>[] = [];
+  let drainingCommunities: ConcordCommunity[] = [];
   let disposed = false;
   const dispose = () => {
     if (disposed) return;
@@ -98,16 +95,19 @@ function openSession(account: NonNullable<typeof accounts.active>) {
     }
     // stop/dispose clears the client's community map. Capture handles first so
     // admitted background writes can settle before external adapters are closed.
-    const communities = client?.communities$.value.flatMap(({ material }) =>
+    drainingCommunities = client?.communities$.value.flatMap(({ material }) =>
       client?.getCommunity(material.community_id) ?? []) ?? [];
     try { detach.unsubscribe(); }
     finally {
-      try { client?.dispose(); }
-      finally { drains = communities.map((community) => community.drain()); }
+      client?.dispose();
     }
   };
   const closeStores = async () => {
-    await Promise.all(drains);
+    // Re-evaluate on every close attempt: an earlier bounded drain may have timed out.
+    await Promise.all(drainingCommunities.map(async (community) => {
+      const result = await community.drain();
+      if (result.status !== "settled") throw new Error("Community writes have not settled; storage must remain open");
+    }));
     const results = await Promise.allSettled(stores.map((store) => Promise.resolve().then(() => store.close())));
     const failures = results.filter((result) => result.status === "rejected");
     if (failures.length) throw new AggregateError(failures.map((result) => result.reason), "Could not close community storage");
@@ -117,8 +117,8 @@ function openSession(account: NonNullable<typeof accounts.active>) {
     close = registerAccountResource(account.pubkey, async () => {
       try { dispose(); } finally { await closeStores(); }
     });
-    const databases = Databases.createIndexedDBDatabaseFactory(account.pubkey);
-    stores.push(databases);
+    const envelopes = createConcordEnvelopeFactory();
+    detach.add(() => envelopes.dispose());
     const drafts = Drafts.createIndexedDBDraftStore();
     stores.push(drafts);
     const storage = createConcordStorage(account.pubkey);
@@ -129,7 +129,7 @@ function openSession(account: NonNullable<typeof accounts.active>) {
       signer: observeSigner(account, account.pubkey), pool, eventStore,
       uploader: createConcordUploader(account, account.pubkey, (cid) =>
         client?.getCommunity(cid)?.state$.value.metadata?.blossom_servers),
-      databaseFactory: databases, draftStore: drafts, storage,
+      envelopeDatabaseFactory: envelopes.factory, draftStore: drafts, storage,
       // Membership keys and invite secrets remain device-encrypted.
       decryptionCache: createConcordDecryptionCache(storage, "lists"),
       giftWrapReceiverOptions: { decryptionCache: createConcordDecryptionCache(storage, "gift-wrap") },
@@ -140,13 +140,9 @@ function openSession(account: NonNullable<typeof accounts.active>) {
     session = owner;
     state.next({ ...emptyState(), client, accountId: account.id, status: "starting" });
     const current = owner;
-    // Collect before startup, independently of whether the notices are mounted.
-    detach.add(client.diagnostics$.subscribe((diagnostic) => {
-      if (diagnostic.stage === "direct-invite-receive") return;
-      if (diagnostic.stage === "storage-cleanup") {
-        update(current, { cleanup: [...state.value.cleanup.filter((item) =>
-          item.communityId !== diagnostic.communityId || item.key !== diagnostic.key), diagnostic] });
-      } else update(current, { diagnostics: [...state.value.diagnostics.slice(-4), diagnostic] });
+    // A completed list publication also recovers a failed manual list write.
+    detach.add(client.communityListDirty$.pipe(distinctUntilChanged()).subscribe((dirty) => {
+      if (!dirty) update(current, { syncError: undefined });
     }));
     detach.add(attachVoiceGc(client));
     detach.add(attachUserIndexGc(client));
@@ -191,23 +187,6 @@ export async function syncCommunityKeys() {
   try { await owner.client.saveCommunityList(); }
   catch (error) { update(owner, { syncError: message(error) }); }
   finally { update(owner, { syncing: false }); }
-}
-
-export function dismissConcordDiagnostics() {
-  if (state.value.retryingCleanup) return;
-  state.next({ ...state.value, diagnostics: [], cleanup: [], cleanupError: undefined });
-}
-
-export async function retryConcordCleanup() {
-  const owner = session;
-  if (!owner || owner.retired || state.value.retryingCleanup || !state.value.cleanup.length) return;
-  const attempted = new Set(state.value.cleanup);
-  update(owner, { retryingCleanup: true, cleanupError: undefined });
-  try {
-    await owner.client.retryStorageCleanup();
-    update(owner, { cleanup: state.value.cleanup.filter((item) => !attempted.has(item)) });
-  } catch (error) { update(owner, { cleanupError: message(error) }); }
-  finally { update(owner, { retryingCleanup: false }); }
 }
 
 if (import.meta.hot) import.meta.hot.dispose(stopConcord);

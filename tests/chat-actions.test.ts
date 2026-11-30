@@ -17,8 +17,7 @@ function fixture() {
   const sendEvent = vi.fn().mockResolvedValue("sent");
   const community = {
     communityId: "community",
-    channelStore: vi.fn(() => ({ getEvent })),
-    replyToThread, editMessage, sendEvent,
+    getChannel: vi.fn(() => ({ findRumor: getEvent, replyToThread, editMessage, sendEvent })),
     state$: { value: { channels: [{ channel_id: "channel", private: false }] } },
   } as unknown as ConcordCommunity;
   return { community, getEvent, replyToThread, editMessage, sendEvent };
@@ -28,7 +27,7 @@ describe("chat messaging adapters", () => {
   it.each([undefined, emojis])("delegates text replies and emoji definitions to the SDK (%j)", async (definitions) => {
     const { community, replyToThread, sendEvent } = fixture();
     await sendThreadReply(community, "channel", target, "Hello :wave:", definitions);
-    expect(replyToThread).toHaveBeenCalledWith("channel", parent, "Hello :wave:", definitions);
+    expect(replyToThread).toHaveBeenCalledWith(parent, "Hello :wave:", definitions);
     expect(sendEvent).not.toHaveBeenCalled();
   });
 
@@ -44,7 +43,7 @@ describe("chat messaging adapters", () => {
   it("delegates edits so the SDK owns target kind and expiration preservation", async () => {
     const { community, editMessage, sendEvent } = fixture();
     await sendEditWithEmojis(community, "channel", parent.id, "Edited :wave:", emojis);
-    expect(editMessage).toHaveBeenCalledWith("channel", parent.id, "Edited :wave:", emojis);
+    expect(editMessage).toHaveBeenCalledWith(parent.id, "Edited :wave:", emojis);
     expect(sendEvent).not.toHaveBeenCalled();
   });
 
@@ -69,14 +68,14 @@ describe("chat messaging adapters", () => {
     });
     expect(upload).toHaveBeenCalledWith(file, "community", expect.objectContaining({ onProgress: expect.any(Function) }));
     expect(replyToThread).not.toHaveBeenCalled();
-    expect(sendEvent).toHaveBeenCalledWith("channel", expect.objectContaining({
+    expect(sendEvent).toHaveBeenCalledWith(expect.objectContaining({
       kind: 1111,
       content: `Hello :wave:\n${attachment.url}`,
       tags: expect.arrayContaining([
         ["emoji", "wave", emojis[0].url],
         expect.arrayContaining(["imeta", `url ${attachment.url}`]),
       ]),
-    }), {});
+    }));
     expect(onProgress).toHaveBeenLastCalledWith({ total: 1, done: 1, phase: "uploading" });
   });
 });

@@ -1,4 +1,4 @@
-import { Databases, Media } from "@applesauce/concord";
+import { Media } from "@applesauce/concord";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { retireLegacyImageCache } from "../services/concord-media";
@@ -98,27 +98,25 @@ export async function eraseAccountData(pubkey: string, options: ErasureOptions =
     }
   }
   const rumorNames = names.filter((name) => {
-    const prefix = ["concord:rumors:v1", "accordion:dm-rumors:v1"].find((prefix) => name.startsWith(`${prefix}:`));
+    const prefix = ["concord:rumors:v1", "accordion:dm-rumors:v1", "concord:envelopes:v1"].find((prefix) => name.startsWith(`${prefix}:`));
     if (!prefix) return false;
     try {
       const tuple: unknown = JSON.parse(name.slice(prefix.length + 1));
-      if (!Array.isArray(tuple) || tuple.length !== 3 || tuple[0] !== pubkey) return false;
-      if (prefix === "concord:rumors:v1" && typeof tuple[1] === "string") communities.add(tuple[1]);
+      if (!Array.isArray(tuple) || tuple.length !== (prefix === "concord:envelopes:v1" ? 2 : 3) || tuple[0] !== pubkey) return false;
+      if (prefix !== "accordion:dm-rumors:v1" && typeof tuple[1] === "string") communities.add(tuple[1]);
       return true;
     } catch { return false; }
   });
 
   const steps: Array<() => Promise<unknown>> = [];
+  steps.push(...rumorNames.map((name) => () => removeDatabase(factory, name)));
   // Use the SDK's public account-wide deletion API in the browser's global IDB.
   // Injected IDB factories let adapter tests exercise precisely the same names.
   if (factory === globalThis.indexedDB) {
     steps.push(
-      () => Databases.createIndexedDBDatabaseFactory(pubkey).deleteAll(),
-      () => Databases.createIndexedDBDatabaseFactory(pubkey, { prefix: "accordion:dm-rumors:v1" }).deleteAll(),
       () => Media.createIndexedDBMediaStoreFactory(pubkey).deleteAll(),
     );
   } else {
-    steps.push(...rumorNames.map((name) => () => removeDatabase(factory, name)));
     steps.push(...names.filter((name) => {
       if (name === `concord:media:v1:registry:${pubkey}`) return true;
       if (!name.startsWith("concord:media:v1:")) return false;

@@ -28,3 +28,8 @@ export function roleOrderPatch(role: Role, input: string): { rank: string } | { 
   }
   return { position };
 }
+
+/** A u32 role colour as a CSS hex string, or undefined for the theme default. */
+export function roleColor(color: number | undefined): string | undefined {
+  return color ? `#${(color >>> 0).toString(16).padStart(6, "0").slice(-6)}` : undefined;
+}

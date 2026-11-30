@@ -4,6 +4,8 @@ import { eventStore } from "../nostr";
 
 /** Proofs must disclose the original authenticated seal, never a re-signed rumor. */
 export async function pinMessage(community: ConcordCommunity, channelId: string, messageId: string) {
+  const channel = community.getChannel(channelId);
+  if (!channel) throw new Error("The channel is unavailable");
   const keys = deriveConcordKeys(community.material, community.state$.value.channels);
   const planes = [...keys.planes].filter(([, plane]) => plane.type === "channel" && plane.channelId === channelId);
   for (const [author, plane] of planes) {
@@ -12,9 +14,9 @@ export async function pinMessage(community: ConcordCommunity, channelId: string,
       if (decoded && decoded.rumor.id !== messageId) continue;
       const seal = getWrapSeal(wrap, plane.convKey);
       if (!seal || getSealRumor(seal, plane.convKey)?.id !== messageId) continue;
-      const current = await community.pins(channelId, { showBanned: true });
+      const current = await channel.getPins({ showBanned: true });
       if (current.some((pin) => pin.rumor.id === messageId)) return;
-      await community.setPins(channelId, [...current.map((pin) => pin.entry), createPinProof(seal, plane.convKey)]);
+      await channel.setPins([...current.map((pin) => pin.entry), createPinProof(seal, plane.convKey)]);
       return;
     }
   }

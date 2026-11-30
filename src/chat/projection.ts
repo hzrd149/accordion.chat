@@ -18,7 +18,7 @@ function sameInputs(
     }) && effects.every((effect, index) => effect === nextEffects[index]);
 }
 
-/** Share one fold per active channel across chat, threads, badges and mentions.
+/** Share one presentation fold per active channel across threads and mention views.
  * refCount releases store subscriptions and replayed history after the last consumer leaves.
  */
 export function channelProjection(community: ConcordCommunity, channelId: string): Observable<ChannelProjection> {

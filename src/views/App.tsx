@@ -10,12 +10,14 @@ import { useConcord } from "../hooks/use-concord";
 import { useCommunity } from "../hooks/use-community";
 import { useInvites } from "../hooks/use-invites";
 import { useUnreadCounts, type ChannelUnread } from "../chat/useUnread";
-import { useMentions } from "../chat/useMentions";
+import { useMentionCount, useMentions } from "../chat/useMentions";
 import { Login } from "./Login";
-import { CreateChannelModal, CreateCommunityModal, InviteModal, JoinModal, Modal } from "../components/modals";
+import { CreateChannelModal, CreateCommunityModal, JoinModal, Modal } from "../components/modals";
+import { InviteModal } from "../components/invite-links";
 import { colorFor, formatTime } from "../helpers/util";
 import { defaultRoute } from "../helpers/route-defaults";
-import { compareRoles, isCommunityRole } from "../helpers/roles";
+import { getLastChannel, setLastChannel } from "../services/last-channel";
+import { compareRoles, isCommunityRole, roleColor } from "../helpers/roles";
 import { UserAvatar, UserName } from "../components/User";
 import { SettingsView } from "./settings";
 import { DevView } from "./dev";
@@ -33,7 +35,8 @@ import { type Emoji } from "../helpers/emoji";
 import { useFavoriteEmojis } from "../hooks/use-favorite-emojis";
 import { getMentionsLastRead, markMentionsRead } from "../services/read-state";
 import { useReadState } from "../hooks/use-read-state";
-import type { ChannelMetadata, Role } from "@applesauce/concord";
+import type { ChannelMetadata, ChannelView as ChannelViewMetadata, Role } from "@applesauce/concord";
+import type { ChannelGroup } from "@applesauce/concord/helpers";
 import { PERM } from "@applesauce/concord";
 import { channelViewMode } from "@applesauce/concord/helpers";
 import { distinctUntilChanged, map } from "rxjs";
@@ -72,6 +75,7 @@ export function App() {
             <Route path="/dm" element={<Shell />} />
             <Route path="/dm/:peerPubkey" element={<Shell />} />
             <Route path="/sync" element={<Shell />} />
+            <Route path="/sync/:page" element={<Shell />} />
             <Route path="/invites" element={<Shell />} />
             <Route path="/settings" element={<Shell />} />
             <Route path="/settings/:page" element={<Shell />} />
@@ -95,7 +99,8 @@ type ModalName = "create" | "join" | "channel" | "invite" | "addMenu";
 // Stable empty fallbacks keep slice values at a constant identity before their
 // folds emit, avoiding spurious memo/effect invalidation during hydration.
 const NO_COMMUNITY_IDS: string[] = [];
-const NO_CHANNELS: ChannelMetadata[] = [];
+const NO_CHANNELS: ChannelViewMetadata[] = [];
+const NO_GROUPS: ChannelGroup<ChannelViewMetadata>[] = [];
 const NO_MEMBERS: ReadonlySet<string> = new Set();
 const NO_ROLES: Role[] = [];
 const NO_GRANTS: ReadonlyMap<string, string[]> = new Map();
@@ -127,7 +132,9 @@ function Shell() {
   // routes rendered in the main area (the community rail stays put), not
   // full-screen overlays.
   const { pathname } = useLocation();
-  const onSync = pathname === "/sync";
+  const syncMatch = useMatch("/sync/:page");
+  const onSync = pathname === "/sync" || Boolean(syncMatch);
+  const syncPage = syncMatch?.params.page ?? "overview";
   const onInvites = pathname === "/invites";
   const dmRootMatch = useMatch("/dm");
   const dmPeerMatch = useMatch("/dm/:peerPubkey");
@@ -171,7 +178,7 @@ function Shell() {
   const [navOpen, setNavOpen] = useState(false);
   // The right-hand side panel: opened with either the member roster or the
   // channel's threads, closed via its own close button (or the mobile toggle).
-  type PanelMode = null | "members" | "threads";
+  type PanelMode = null | "members" | "threads" | "pins";
   const [panelMode, setPanelMode] = useState<PanelMode>(null);
   const [threadRootId, setThreadRootId] = useState<string | null>(null);
   const closeDrawers = () => {
@@ -185,6 +192,10 @@ function Shell() {
   };
   const toggleThreads = () => {
     setPanelMode((prev) => (prev === "threads" ? null : "threads"));
+    setThreadRootId(null);
+  };
+  const togglePins = () => {
+    setPanelMode((prev) => (prev === "pins" ? null : "pins"));
     setThreadRootId(null);
   };
   const openThread = useCallback((id: string) => {
@@ -216,19 +227,25 @@ function Shell() {
   const viewingForumPost = Boolean(searchParams.get("post")) && channelViewMode(
     activeChannels.find((channel) => channel.channel_id === selectedChannel),
   ) === "forum";
-  const defaultDestination = defaultRoute(
-    pathname,
-    communityIds[0],
-    activeCommunity?.material.community_id,
-    activeChannels[0]?.channel_id,
-  );
+  const activeCid = activeCommunity?.material.community_id;
+  // Return to the channel last opened in this community while it is still
+  // accessible; otherwise fall back to the first accessible channel.
+  const lastChannelId = activeCid ? getLastChannel(pubkey, activeCid) : undefined;
+  const accessibleChannels = activeChannels.filter((channel) => channel.accessible);
+  const landingChannelId =
+    accessibleChannels.find((channel) => channel.channel_id === lastChannelId)?.channel_id ??
+    accessibleChannels[0]?.channel_id;
+  const defaultDestination = defaultRoute(pathname, communityIds[0], activeCid, landingChannelId);
+  useEffect(() => {
+    if (selectedCid && selectedChannel) setLastChannel(pubkey, selectedCid, selectedChannel);
+  }, [pubkey, selectedCid, selectedChannel]);
   useEffect(() => {
     if (defaultDestination) navigate(defaultDestination, { replace: true });
   }, [defaultDestination, navigate]);
 
   return (
     <div className="flex h-screen overflow-hidden max-md:h-[100dvh]">
-      {(navOpen || (panelMode && !viewingForumPost)) && (
+      {(navOpen || (panelMode && !viewingForumPost && !(panelMode === "pins" && onMentions))) && (
         <div className="fixed inset-0 z-[35] bg-black/50 md:hidden" onClick={closeDrawers} />
       )}
 
@@ -330,7 +347,11 @@ function Shell() {
           onCloseMobileNav={() => setNavOpen(false)}
         />
       ) : onSync ? (
-        <SynchronizationView mobileNav={<MobileNavButton onClick={() => setNavOpen(true)} />} />
+        <SynchronizationView
+          page={syncPage}
+          mobileNav={<MobileNavButton onClick={() => setNavOpen(true)} />}
+          onSelectPage={(p) => navigate(`/sync/${p}`)}
+        />
       ) : onInvites ? (
         <InvitesView mobileNav={<MobileNavButton onClick={() => setNavOpen(true)} />} />
       ) : onSettings ? (
@@ -398,8 +419,10 @@ function Shell() {
               mobileNav={<MobileNavButton onClick={() => setNavOpen(true)} />}
               threadsOpen={panelMode === "threads"}
               membersOpen={panelMode === "members"}
+              pinsOpen={panelMode === "pins"}
               onToggleThreads={toggleThreads}
               onToggleMembers={toggleMembers}
+              onTogglePins={togglePins}
               onOpenThread={openThread}
             />
           ) : (
@@ -410,7 +433,7 @@ function Shell() {
               </div>
             </div>
           )}
-          {panelMode && (!viewingForumPost || onMentions) && (
+          {panelMode && panelMode !== "pins" && (!viewingForumPost || onMentions) && (
             <SidePanel
               mode={panelMode}
               cid={activeCommunity.material.community_id}
@@ -474,7 +497,14 @@ function Shell() {
         <CreateChannelModal cid={activeCommunity.material.community_id} onClose={() => setModal(null)} />
       )}
       {modal === "invite" && activeCommunity && (
-        <InviteModal cid={activeCommunity.material.community_id} onClose={() => setModal(null)} />
+        <InviteModal
+          cid={activeCommunity.material.community_id}
+          onClose={() => setModal(null)}
+          onManage={() => {
+            setModal(null);
+            navigate(`/c/${activeCommunity.material.community_id}/settings/invites`);
+          }}
+        />
       )}
     </div>
   );
@@ -624,7 +654,8 @@ function Sidebar({
   const account = useActiveAccount();
   const pubkey = account?.pubkey ?? "";
   const metadata = use$(community?.metadata$);
-  const channels = use$(community?.channelViews$) ?? NO_CHANNELS;
+  // The SDK's sidebar: accessible channels grouped under their categories.
+  const channelGroups = use$(community?.arrangement$) ?? NO_GROUPS;
   const dissolved = use$(community?.dissolved$) ?? false;
   // The `$` forms, not the `canDo` snapshots: these gate rendered controls, so
   // they have to re-emit when a role grant changes the answer.
@@ -633,8 +664,8 @@ function Sidebar({
   const bannerUrl = useDecryptedImage(community, "banner");
   const readState = useReadState(pubkey);
 
-  // Every channel carries chat, so every channel can be unread.
-  const channelIds = useMemo(() => channels.map((c) => c.channel_id), [channels]);
+  // Only accessible channels appear in navigation and contribute to badges.
+  const channelIds = useMemo(() => channelGroups.flatMap((g) => g.channels.map((c) => c.channel_id)), [channelGroups]);
   const unread = useUnreadCounts(
     community,
     cid,
@@ -642,21 +673,9 @@ function Sidebar({
     pubkey,
   );
 
-  // Mentions badge: count mentions newer than the mentions cursor. Only channels
-  // the user can read are scanned (public + held private channels).
-  const readableChannelIds = useMemo(
-    () =>
-      channels
-        .filter((c) => !c.private || community?.material.channels.some((mc) => mc.id === c.channel_id))
-        .map((c) => c.channel_id),
-    [channels, community],
-  );
-  const mentionRows = useMentions(community, cid, readableChannelIds, pubkey);
+  // Mentions badge uses the same accessible channels as navigation.
   const mentionsLastRead = getMentionsLastRead(readState, cid);
-  const mentionUnread = useMemo(
-    () => mentionRows.filter((m) => m.ms > mentionsLastRead).length,
-    [mentionRows, mentionsLastRead],
-  );
+  const mentionUnread = useMentionCount(community, cid, channelIds, pubkey, mentionsLastRead);
 
   return (
     <div className="w-60 bg-base-200 flex flex-col shrink-0 max-md:h-full">
@@ -666,7 +685,14 @@ function Sidebar({
           bannerUrl ? "-mt-5 bg-gradient-to-b from-transparent to-base-200" : ""
         }`}
       >
-        <span className="truncate" title={cid}>{metadata?.name ?? community?.material.name}</span>
+        <div className="min-w-0 flex flex-col">
+          <span className="truncate" title={cid}>{metadata?.name ?? community?.material.name}</span>
+          {metadata?.description && (
+            <span className="truncate text-xs font-normal text-base-content/60" title={metadata.description}>
+              {metadata.description}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-1 shrink-0">
           <button className="btn btn-ghost btn-sm btn-circle" title="Community settings" onClick={onSettings}>
             <Settings size={18} />
@@ -709,15 +735,24 @@ function Sidebar({
             </button>
           )}
         </div>
-        {channels.map((ch) => (
-          <ChannelRow
-            key={ch.channel_id}
-            cid={cid}
-            channel={ch}
-            selected={ch.channel_id === selectedChannel}
-            unread={unread[ch.channel_id]}
-            onSelect={() => onSelectChannel(ch.channel_id)}
-          />
+        {channelGroups.map((group) => (
+          <Fragment key={group.category?.id ?? "uncategorized"}>
+            {group.category && (
+              <div className="text-[11px] uppercase text-base-content/60 font-semibold pt-3 px-2 pb-1 truncate">
+                {group.category.name || "Unnamed category"}
+              </div>
+            )}
+            {group.channels.map((ch) => (
+              <ChannelRow
+                key={ch.channel_id}
+                cid={cid}
+                channel={ch}
+                selected={ch.channel_id === selectedChannel}
+                unread={unread[ch.channel_id]}
+                onSelect={() => onSelectChannel(ch.channel_id)}
+              />
+            ))}
+          </Fragment>
         ))}
         {canInvite && !dissolved && (
           <button
@@ -768,13 +803,13 @@ function MentionsView({
   const channels = use$(community?.channelViews$) ?? NO_CHANNELS;
   const readState = useReadState(pubkey);
 
-  // Only scan text channels the user can read (public + held private channels).
+  // React to local key access changes as well as channel metadata changes.
   const readableChannelIds = useMemo(
     () =>
       channels
-        .filter((c) => !c.private || community?.material.channels.some((mc) => mc.id === c.channel_id))
+        .filter((c) => c.accessible)
         .map((c) => c.channel_id),
-    [channels, community],
+    [channels],
   );
   const mentions = useMentions(community, cid, readableChannelIds, pubkey);
 
@@ -919,11 +954,6 @@ function SidePanel({
       </div>
     </aside>
   );
-}
-
-/** A u32 role colour as a CSS hex string, or undefined for the theme default. */
-function roleColor(color: number): string | undefined {
-  return color ? `#${(color >>> 0).toString(16).padStart(6, "0").slice(-6)}` : undefined;
 }
 
 function MemberList({ cid }: { cid: string }) {

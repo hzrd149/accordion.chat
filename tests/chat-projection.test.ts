@@ -138,20 +138,19 @@ describe("SDK channel presentation adapter", () => {
       type: "image/png",
       encryption: { algorithm: "aes-gcm", key: "a".repeat(64), nonce: "b".repeat(32) },
     };
-    const sendEvent = vi.fn(async (_channelId: string, event: EventTemplate) => event);
+    const sendEvent = vi.fn(async (event: EventTemplate) => event);
     const upload = vi.fn().mockResolvedValue(attachment);
     const community = {
       communityId: "community",
       state$: { value: { channels: [{ channel_id: "channel", private: false }] } },
-      channelStore: () => ({ getEvent: async () => reply }),
-      sendEvent,
+      getChannel: () => ({ findRumor: async () => reply, sendEvent }),
     } as unknown as ConcordCommunity;
     const files = [new File(["image"], "image.png", { type: "image/png" })];
     const media = { files, uploader: { upload }, onProgress: vi.fn() };
 
     await sendThreadReply(community, "channel", { id: reply.id, author: reply.pubkey, kind: reply.kind }, "", undefined, media);
 
-    const event = sendEvent.mock.calls[0][1];
+    const event = sendEvent.mock.calls[0][0];
     expect(event.kind).toBe(1111);
     expect(event.content).toBe(attachment.url);
     const nestedReply = rumor("nested", event.kind, event.tags, event.content);

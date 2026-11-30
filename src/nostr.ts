@@ -23,14 +23,14 @@ import {
 } from "@applesauce/concord/helpers";
 import { NostrIDB } from "nostr-idb";
 import type { Filter, NostrEvent } from "nostr-tools";
-import { enableWasmVerification } from "./crypto-wasm";
+import { initializeCrypto } from "./crypto-wasm";
 
 export const eventStore = new EventStore();
 export const pool = new RelayPool();
 
 // Apply the browser's verification mode to public events and wrapped seals.
 // Verifying modes use JS until the non-blocking WASM initialization completes.
-void enableWasmVerification(eventStore);
+void initializeCrypto(eventStore);
 
 // Local IndexedDB event cache (nostr-idb). Everything the EventStore ingests —
 // profiles (kind 0), relay lists, and any other event the automatic loader

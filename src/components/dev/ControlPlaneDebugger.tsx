@@ -16,9 +16,9 @@ import type { ReactNode } from "react";
 import { ChevronDown, Landmark, RefreshCw } from "lucide-react";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import type { CommunityState, ConcordCommunity, ConcordPlaneSyncCoverage, DecodedEvent, Rumor } from "@applesauce/concord";
-import { CONTROL_KIND } from "@applesauce/concord/helpers";
 import { useConcord } from "../../hooks/use-concord";
 import { useCommunity } from "../../hooks/use-community";
+import { observePlaneRumors } from "../../services/concord-envelopes";
 import { compareRumorEditions, decodePerms, tagVal, vskLabel } from "../../helpers/control-debug";
 import { compareRoles, roleRank } from "../../helpers/roles";
 import { ControlPublisher } from "./ControlPublisher";
@@ -651,7 +651,7 @@ export function ControlPlaneInspector({ cid }: { cid: string }) {
   // Material is replaced wholesale on adoption; epoch$ re-renders the per-epoch planes.
   use$(() => community?.epoch$, [community]);
   const state = use$(() => community?.state$, [community]) as CommunityState | undefined;
-  const rumors = (use$(() => community?.controlStore.timeline([{ kinds: [CONTROL_KIND] }]), [community]) as Rumor[] | undefined) ?? [];
+  const rumors = (use$(() => observePlaneRumors(community, "control"), [community]) as Rumor[] | undefined) ?? [];
   const [tab, setTab] = useState<Tab>("planes");
   const [editionsQuery, setEditionsQuery] = useState("");
 

@@ -49,6 +49,7 @@ it("skips parent-only renders and untouched rows; regrouping never remounts a me
   const props = {
     ref: createRef<ChannelTimelineHandle>(), channelName: "chat", ownerPubkey: "owner", myPubkey: "me",
     canWrite: true, community: undefined, channelId: "channel", dividerId: undefined,
+    historyLoading: false, historyLocalEnd: true,
     favorites: [], quickReactions: [], onReply: vi.fn(), onJumpToMessage: vi.fn(), onThread: vi.fn(), onAtBottomChange: vi.fn(),
   };
   const render = async (messages: ChatMessage[]) => {
@@ -102,6 +103,7 @@ it("mounts a bounded window of a long history and jumps to an unmounted message"
     await act(async () => root.render(createElement(ChannelTimeline, {
       ref, messages, channelName: "chat", ownerPubkey: "owner", myPubkey: "me",
       canWrite: true, community: undefined, channelId: "channel", dividerId: undefined,
+      historyLoading: false, historyLocalEnd: true,
       favorites: [], quickReactions: [], onReply: vi.fn(), onJumpToMessage: vi.fn(), onThread: vi.fn(), onAtBottomChange,
     })));
     expect(host.querySelectorAll("[data-msg-id]").length).toBeLessThan(60);
@@ -128,6 +130,45 @@ it("mounts a bounded window of a long history and jumps to an unmounted message"
     expect(onAtBottomChange).toHaveBeenLastCalledWith(false);
     expect(ref.current!.scrollToMessage("missing")).toBe(false);
     expect(host.querySelectorAll("[data-msg-id]").length).toBeLessThan(60);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  }
+});
+
+it("requests older pages near the top and preserves the reading anchor on prepend", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const ref = createRef<ChannelTimelineHandle>();
+  const loadOlder = vi.fn();
+  const callbacks = { onReply: vi.fn(), onJumpToMessage: vi.fn(), onThread: vi.fn(), onAtBottomChange: vi.fn() };
+  let messages = foldChannel(Array.from({ length: 100 }, (_, i) => row(`m${i + 100}`, "alice", i + 100)), []).messages;
+  const render = async (loading = false) => {
+    await act(async () => root.render(createElement(ChannelTimeline, {
+      ref, messages, channelName: "chat", ownerPubkey: "owner", myPubkey: "me",
+      canWrite: true, community: undefined, channelId: "channel", dividerId: undefined,
+      favorites: [], quickReactions: [], ...callbacks,
+      historyLoading: loading, historyLocalEnd: false, onLoadOlder: loadOlder,
+    })));
+  };
+  try {
+    await render();
+    loadOlder.mockClear();
+    await act(async () => { ref.current!.scrollToMessage("m105", "start"); });
+    expect(loadOlder).toHaveBeenCalled();
+    const scroll = host.querySelector<HTMLElement>('[class*="overflow-anchor"]')!;
+    const position = () => Number.parseFloat(host.querySelector<HTMLElement>('[data-msg-id="m105"]')!.closest<HTMLElement>("[data-index]")!.style.top) - scroll.scrollTop;
+    const before = position();
+    await render(true);
+    loadOlder.mockClear();
+    messages = [...foldChannel(Array.from({ length: 50 }, (_, i) => row(`m${i + 50}`, "alice", i + 50)), []).messages, ...messages];
+    await render();
+    expect(position()).toBeCloseTo(before);
+    expect(host.querySelectorAll("[data-msg-id]").length).toBeLessThan(60);
+    expect(loadOlder).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
     host.remove();

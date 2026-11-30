@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
-import { Gauge, History, Landmark, Wrench } from "lucide-react";
+import { History, Landmark, ListTree, Wrench } from "lucide-react";
+import { CommunityListDebugPage } from "../components/dev/CommunityListDebug";
 import { CryptoHistory } from "../components/dev/CryptoHistory";
 import { ControlPlaneDebugger } from "../components/dev/ControlPlaneDebugger";
-import { SyncBenchmark } from "../components/dev/SyncBenchmark";
 
 /**
  * Developer tools — surfaced only when developer mode is enabled (see
@@ -10,12 +10,12 @@ import { SyncBenchmark } from "../components/dev/SyncBenchmark";
  * a content pane, with page selection delegated back to the Shell via
  * `onSelectPage` → `navigate("/dev/:page")`. Add new tools by extending `PAGES`.
  */
-type PageId = "crypto-history" | "control-plane" | "sync-benchmark";
+type PageId = "crypto-history" | "control-plane" | "community-list";
 
 const PAGES: { id: PageId; label: string; icon: ReactNode }[] = [
   { id: "crypto-history", label: "Group Crypto History", icon: <History size={18} /> },
   { id: "control-plane", label: "Control Plane Debugger", icon: <Landmark size={18} /> },
-  { id: "sync-benchmark", label: "Cold Sync Benchmark", icon: <Gauge size={18} /> },
+  { id: "community-list", label: "Community List", icon: <ListTree size={18} /> },
 ];
 
 export function DevView({
@@ -59,7 +59,7 @@ export function DevView({
           <div className="w-full">
             {page === "crypto-history" && <CryptoHistory />}
             {page === "control-plane" && <ControlPlaneDebugger />}
-            {page === "sync-benchmark" && <SyncBenchmark />}
+            {page === "community-list" && <CommunityListDebugPage />}
           </div>
         </div>
       </div>

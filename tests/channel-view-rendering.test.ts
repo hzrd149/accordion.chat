@@ -35,9 +35,12 @@ vi.mock("applesauce-react/hooks", async () => {
   };
 });
 vi.mock("../src/hooks/use-community", () => ({ useCommunity: () => state.community }));
-vi.mock("../src/chat/useMessages", async () => {
+vi.mock("../src/hooks/use-channel-feed", async () => {
   const { use$ } = await import("applesauce-react/hooks");
-  return { useMessages: () => use$(state.messages) };
+  const seekMessage = async () => true;
+  return { useChannelFeed: () => ({
+    messages: use$(state.messages), loading: false, localEnd: true, anchored: false, seekMessage,
+  }) };
 });
 vi.mock("../src/chat/useUnread", () => ({ useMarkRead: state.markRead, useNewMessagesDivider: () => undefined }));
 vi.mock("../src/hooks/use-dev-mode", () => ({ useDevMode: () => false }));

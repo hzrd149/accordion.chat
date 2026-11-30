@@ -76,10 +76,10 @@ export const ChannelMessage = memo(function ChannelMessage({
   const showMenu = canPin || devMode;
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const react = (reaction: string | Emoji) => community?.react(channelId, m.raw, reaction);
+  const react = (reaction: string | Emoji) => community?.messaging.react(channelId, m.raw, reaction);
   async function deleteMessage() {
     setActionError("");
-    try { await community?.deleteMessage(channelId, m.raw); }
+    try { await community?.messaging.deleteMessage(channelId, m.raw); }
     catch (error) { setActionError(String(error)); }
   }
   async function pin() {

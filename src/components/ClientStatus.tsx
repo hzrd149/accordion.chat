@@ -10,6 +10,7 @@ import { Loader2, RefreshCw } from "lucide-react";
 import type { ConcordClientStatus, ConcordCommunityStatus } from "@applesauce/concord";
 import { useConcord } from "../hooks/use-concord";
 import { useCommunity } from "../hooks/use-community";
+import { concordState$ } from "../services/concord";
 
 // A DaisyUI semantic tone → the literal background class for a status dot. Kept
 // literal (not interpolated) so Tailwind never purges these utilities.
@@ -61,7 +62,15 @@ function StatusDot({ tone, spin, className = "" }: { tone: Tone; spin: boolean; 
 export function ClientStatusRailIndicator({ active, onClick }: { active: boolean; onClick: () => void }) {
   const client = useConcord();
   const status = use$(client.status$);
-  const derived = status && deriveClient(status);
+  const keys = use$(concordState$);
+  const dirty = use$(client.communityListDirty$);
+  const derived: Derived | undefined = keys?.syncError
+    ? { tone: "error", label: "Community key sync failed", detail: keys.syncError, spin: false }
+    : keys?.syncing
+    ? { tone: "info", label: "Syncing community keys…", detail: "Publishing community keys to your other devices", spin: true }
+    : dirty
+    ? { tone: "warning", label: "Community key changes pending", detail: "Community keys have changes waiting to sync", spin: false }
+    : status && deriveClient(status);
 
   return (
     <button

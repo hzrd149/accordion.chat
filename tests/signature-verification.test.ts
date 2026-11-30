@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { EventStore } from "applesauce-core";
 import { verifyWrappedEvent } from "applesauce-core/helpers";
 import { finalizeEvent, generateSecretKey } from "nostr-tools/pure";
-import { enableWasmVerification } from "../src/crypto-wasm";
+import { initializeCrypto } from "../src/crypto-wasm";
 import { setSignatureVerificationMode } from "../src/services/signature-verification";
 
 // Spy on the WASM backend so tests can prove which verifier runs underneath.
@@ -25,7 +25,7 @@ afterEach(() => {
 
 it("applies mode changes to public and wrapped events, including during WASM startup", async () => {
   const store = new EventStore();
-  const ready = enableWasmVerification(store);
+  const ready = initializeCrypto(store);
   setSignatureVerificationMode("none");
   await ready;
 
@@ -51,7 +51,7 @@ it("applies mode changes to public and wrapped events, including during WASM sta
 
 it("uses the WASM verifier underneath full and optimistic verification", async () => {
   const store = new EventStore();
-  await enableWasmVerification(store);
+  await initializeCrypto(store);
   // A distinct event per check: the optimistic verifier caches id+sig itself.
   let n = 0;
   const signed = () => finalizeEvent(
@@ -72,7 +72,7 @@ it("uses the WASM verifier underneath full and optimistic verification", async (
 
 it("memoizes WASM results on the event like the default verifier", async () => {
   const store = new EventStore();
-  await enableWasmVerification(store);
+  await initializeCrypto(store);
   setSignatureVerificationMode("full");
   const event = JSON.parse(JSON.stringify(finalizeEvent(
     { kind: 1, created_at: 3, tags: [], content: "memo" },

@@ -23,6 +23,7 @@ import { useDevMode } from "../hooks/use-dev-mode";
 import { setDevMode } from "../services/dev-mode";
 import { databaseLogging$, setDatabaseLogging } from "../services/database-logging";
 import { signatureVerificationMode$, setSignatureVerificationMode } from "../services/signature-verification";
+import { cryptoImplementation$, cryptoStatus$, setCryptoImplementation } from "../services/crypto";
 import { activeConcordAutomation, concordAutomation$, setConcordAutomation } from "../services/concord-automation";
 import { useAvailableProfileThemes } from "../hooks/use-profile-themes";
 import {
@@ -465,6 +466,8 @@ function AdvancedPage() {
   const devMode = useDevMode();
   const databaseLogging = use$(databaseLogging$) ?? false;
   const verificationMode = use$(signatureVerificationMode$);
+  const cryptoImplementation = use$(cryptoImplementation$);
+  const cryptoStatus = use$(cryptoStatus$);
   const automation = use$(concordAutomation$) ?? activeConcordAutomation;
   const automationChanged = (Object.keys(activeConcordAutomation) as (keyof typeof activeConcordAutomation)[])
     .some((key) => automation[key] !== activeConcordAutomation[key]);
@@ -476,14 +479,45 @@ function AdvancedPage() {
       </p>
 
       <fieldset className="max-w-[520px]">
+        <legend className="text-lg font-bold mb-1">Nostr crypto implementation</legend>
+        <p className="text-sm opacity-70 leading-relaxed mb-4">
+          Applies immediately. Saved in this browser. Native WebCrypto encryption remains enabled in either mode.
+        </p>
+        <div className="flex flex-col gap-2">
+          {([
+            { value: "wasm", label: "WASM (default)", hint: "Accelerate supported Concord signing, verification and public-key derivation. Falls back to JavaScript if unavailable." },
+            { value: "javascript", label: "JavaScript", hint: "Use the standard JavaScript implementations for Nostr operations." },
+          ] as const).map((option) => (
+            <label key={option.value} className="flex items-center gap-3 p-3.5 rounded-lg border border-base-300 bg-base-200 cursor-pointer">
+              <input
+                type="radio"
+                name="crypto-implementation"
+                className="radio radio-primary radio-sm"
+                checked={cryptoImplementation === option.value}
+                onChange={() => setCryptoImplementation(option.value)}
+              />
+              <span className="flex flex-col gap-px">
+                <span className="font-semibold">{option.label}</span>
+                <span className="text-xs opacity-60">{option.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <p role="status" className="text-xs opacity-70 mt-3">
+          {cryptoStatus === "loading" ? "Initializing WASM; using JavaScript for now."
+            : cryptoStatus === "fallback" ? "WASM unavailable; using JavaScript."
+            : cryptoStatus === "wasm" ? "Active backend: WASM." : "Active backend: JavaScript."}
+        </p>
+      </fieldset>
+      <fieldset className="mt-7 max-w-[520px]">
         <legend className="text-lg font-bold mb-1">Signature verification</legend>
         <p className="text-sm opacity-70 leading-relaxed mb-4">
           Applies to new events immediately. Saved in this browser.
         </p>
         <div className="flex flex-col gap-2">
           {([
-            { value: "full", label: "Full verification (WASM)", hint: "Verify every signature. This is the default." },
-            { value: "optimistic", label: "Optimistic verification (WASM)", hint: "Sample trusted-relay signatures; fully verify other events. Always check event hashes." },
+            { value: "full", label: "Full verification", hint: "Verify every signature. This is the default." },
+            { value: "optimistic", label: "Optimistic verification", hint: "Sample trusted-relay signatures; fully verify other events. Always check event hashes." },
             { value: "none", label: "No signature verification", hint: "Skip all signature checks. Unsafe." },
           ] as const).map((option) => (
             <label key={option.value} className="flex items-center gap-3 p-3.5 rounded-lg border border-base-300 bg-base-200 cursor-pointer">

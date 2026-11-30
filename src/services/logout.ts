@@ -57,11 +57,13 @@ async function performLogout(pubkey: string): Promise<boolean> {
     else localStorage.removeItem("concord:active");
   } catch (error) { errors.push(error); }
 
+  let resourcesClosed = false;
   try {
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("Timed out closing account resources")), 8000);
       retired.then(resolve, reject).finally(() => clearTimeout(timer));
     });
+    resourcesClosed = true;
   } catch (error) { errors.push(error); }
   // Signed list events may carry in-memory hidden-content caches containing
   // memberships and keys. Their encrypted public-event disk cache can remain.
@@ -76,6 +78,9 @@ async function performLogout(pubkey: string): Promise<boolean> {
   }
   try {
     const erase = async () => {
+      // A bounded SDK drain may still have admitted writes in flight. Never
+      // erase their storage until a later retry has actually settled the barrier.
+      if (!resourcesClosed) return;
       // Another tab may have completed the same logout while we drained.
       if (ticket && localStorage.getItem(marker) !== ticket) return;
       await eraseAccountData(pubkey);

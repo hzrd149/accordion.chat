@@ -10,18 +10,16 @@ import type {
   CommunityState,
   ConcordCommunity,
   ConcordClient,
-  ConcordDiagnostic,
   ConcordPlaneSyncCoverage,
   DecodedEvent,
   JoinMaterial,
-  RotationDiagnostic,
   Rumor,
 } from "@applesauce/concord";
 import { isCurrentStaff } from "@applesauce/concord/helpers";
 import { fingerprint, generationRows, stringify, type EpochAudit, type GenerationKeys } from "./concord-history";
 import { tagVal, vskLabel } from "./control-debug";
 
-export type DiagnosticLogEntry = { at: number; kind: "rotation"; d: RotationDiagnostic } | { at: number; kind: "background"; d: ConcordDiagnostic };
+export type DiagnosticLogEntry = { owner: string; status: unknown };
 
 type Status = ObservedValueOf<ConcordCommunity["status$"]>;
 type Memberships = ObservedValueOf<ConcordClient["memberships$"]>;
@@ -128,32 +126,8 @@ export function channelsSnapshot(views: ChannelViews | undefined, material: Join
   };
 }
 
-export function diagnosticsSnapshot(cid: string, log: DiagnosticLogEntry[]) {
-  return log.map((e) =>
-    e.kind === "rotation"
-      ? {
-          at: iso(e.at),
-          kind: "rotation",
-          status: e.d.status,
-          reason: e.d.reason,
-          attempt: e.d.attempt,
-          scope: e.d.scopeId === cid ? "root" : { channel: e.d.scopeId },
-          candidate_id: e.d.candidateId,
-          cause: errorText(e.d.cause),
-        }
-      : {
-          at: iso(e.at),
-          kind: "background",
-          stage: e.d.stage,
-          // `key` is a public scope identifier; renamed so redaction does not fingerprint it.
-          scope_id: e.d.key,
-          attempt: e.d.attempt,
-          error: errorText(e.d.error),
-          ...("plane" in e.d ? { plane: e.d.plane } : {}),
-          ...("duty" in e.d ? { duty: e.d.duty } : {}),
-          ...("reason" in e.d ? { reason: e.d.reason } : {}),
-        },
-  );
+export function diagnosticsSnapshot(_cid: string, log: DiagnosticLogEntry[]) {
+  return log.map(({ owner, status }) => ({ owner, status }));
 }
 
 function coverageSnapshot(c: ConcordPlaneSyncCoverage | undefined) {

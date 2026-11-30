@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { MessageSquare, Search } from "lucide-react";
 import { displaySubject, getSubject } from "@applesauce/concord/helpers";
 import type { ChatMessage } from "../chat/fold";
@@ -9,14 +9,34 @@ export function ForumPosts({
   messages,
   onOpenThread,
   hidden,
+  loading = false,
+  localEnd = true,
+  error,
+  onLoadOlder,
+  onRetry,
 }: {
   messages: ChatMessage[];
   hidden: boolean;
   onOpenThread: (id: string) => void;
+  loading?: boolean;
+  localEnd?: boolean;
+  error?: string;
+  onLoadOlder?: () => void;
+  onRetry?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState("newest");
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = end.current;
+    if (!element || hidden || loading || localEnd || error || !onLoadOlder) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) onLoadOlder();
+    }, { root: element.parentElement, rootMargin: "600px" });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [hidden, loading, localEnd, error, onLoadOlder, messages, query, filter, sort]);
   const posts = useMemo(() => messages.flatMap((message) => {
     const subject = getSubject(message.raw);
     if (message.deleted || subject === undefined) return [];
@@ -55,7 +75,7 @@ export function ForumPosts({
       <div className="min-h-0 flex-1 overflow-y-auto pb-3">
         {visible.length === 0 ? (
           <p role="status" className="py-8 text-center text-base text-base-content/60">
-            {posts.length ? "No posts match your filters." : "No posts yet."}
+            {loading ? "Loading posts…" : posts.length ? "No loaded posts match your filters." : "No posts loaded yet."}
           </p>
         ) : (
           <ul className="divide-y divide-base-300 rounded-box border border-base-300">
@@ -81,6 +101,10 @@ export function ForumPosts({
             ))}
           </ul>
         )}
+        <div ref={end} role="status" className="py-3 text-center text-sm text-base-content/60">
+          {error ? <>{error} <button type="button" className="btn btn-ghost btn-xs" onClick={onRetry}>Retry</button></>
+            : loading ? "Loading older posts…" : localEnd ? "No older messages stored locally." : "Scroll for older posts"}
+        </div>
       </div>
     </section>
   );

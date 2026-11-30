@@ -1,10 +1,12 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Inbox, Lock, RefreshCw, ShieldCheck } from "lucide-react";
+import { Inbox, KeyRound, RefreshCw } from "lucide-react";
+import { use$ } from "applesauce-react/hooks";
 import { useNavigate } from "react-router";
 import type { ConcordDirectInvite } from "@applesauce/concord/casts";
 import { useConcord } from "../hooks/use-concord";
 import { useInvites } from "../hooks/use-invites";
+import { activeConcordAutomation } from "../services/concord-automation";
 import { UserAvatar, UserName } from "../components/User";
 
 /**
@@ -12,28 +14,34 @@ import { UserAvatar, UserName } from "../components/User";
  * rail stays put) listing the pending invites the user has been handed directly
  * (gift-wrapped to their npub). Accepting keeps the keys and joins the
  * community; dismissing hides the invite locally (the keys are discarded, per
-   * spec — decline = forget). The client syncs in the background; the Sync button
- * forces a fresh fetch.
+ * spec — decline = forget). Manual check/unlock buttons appear only when the
+ * watcher is not running or pending wraps are not being unlocked automatically.
  */
 export function InvitesView({ mobileNav }: { mobileNav: ReactNode }) {
   const client = useConcord();
-  const { invites, status } = useInvites();
-  const [syncing, setSyncing] = useState(false);
-  const [syncError, setSyncError] = useState<string>();
+  const { invites, pending } = useInvites();
+  const receiver = client.giftWrapReceiver;
+  const watching = use$(() => receiver?.lifecycle$, [receiver]) === "running";
+  const receiveFailed = (use$(client.directInviteStatus$)?.receiveErrors?.length ?? 0) > 0;
+  const [busy, setBusy] = useState<"check" | "unlock" | null>(null);
+  const [error, setError] = useState<string>();
 
-  async function sync() {
-    if (syncing) return;
-    setSyncing(true);
-    setSyncError(undefined);
+  async function run(action: "check" | "unlock") {
+    if (busy) return;
+    setBusy(action);
+    setError(undefined);
     try {
-      await client.giftWrapReceiver?.loadHistory();
-      await client.readPendingDirectInvites();
+      if (action === "check") await client.giftWrapReceiver?.loadHistory();
+      else await client.readPendingDirectInvites();
     } catch (error) {
-      setSyncError(error instanceof Error ? error.message : String(error));
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
-      setSyncing(false);
+      setBusy(null);
     }
   }
+
+  const showCheck = !watching;
+  const showUnlock = pending > 0 && (!activeConcordAutomation.autoUnlock || receiveFailed);
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-base-100">
@@ -42,33 +50,34 @@ export function InvitesView({ mobileNav }: { mobileNav: ReactNode }) {
         <Inbox size={20} className="text-base-content/60" />
         <span className="font-semibold text-base-content">Invites</span>
         {invites.length > 0 && <span className="badge badge-primary badge-sm">{invites.length}</span>}
-        <div className="flex-1" />
-        <button className="btn btn-ghost btn-sm gap-2" title="Sync invites" onClick={sync} disabled={syncing}>
-          <RefreshCw size={16} className={syncing ? "animate-spin" : ""} />
-          <span className="max-md:hidden">{syncing ? "Syncing…" : "Sync"}</span>
-        </button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-6 md:p-10">
         <div className="max-w-[680px] mx-auto">
-          <p className="text-sm opacity-70 leading-relaxed mb-5 flex items-start gap-2">
-            <Lock size={16} className="mt-0.5 shrink-0" />
-            <span>
-              Someone handed you the keys to an end-to-end-encrypted community. Nothing connects to
-              its relays until you accept — and no host can see its messages.
-            </span>
-          </p>
 
-          {syncError && <div className="alert alert-error text-sm mb-4">{syncError}</div>}
-          {status && !syncing && <div className="text-xs opacity-60 mb-3">{status}</div>}
+          {error && <div className="alert alert-error text-sm mb-4">{error}</div>}
+
+          {(showCheck || showUnlock) && (
+            <div className="flex flex-wrap gap-2 mb-4">
+              {showUnlock && (
+                <button className="btn btn-primary btn-sm gap-2" onClick={() => run("unlock")} disabled={busy !== null}>
+                  <KeyRound size={16} />
+                  {busy === "unlock" ? "Unlocking…" : `Unlock ${pending} pending ${pending === 1 ? "invite" : "invites"}`}
+                </button>
+              )}
+              {showCheck && (
+                <button className="btn btn-sm gap-2" onClick={() => run("check")} disabled={busy !== null}>
+                  <RefreshCw size={16} className={busy === "check" ? "animate-spin" : ""} />
+                  {busy === "check" ? "Checking…" : "Check for invites"}
+                </button>
+              )}
+            </div>
+          )}
 
           {invites.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-3 text-center text-base-content/60 py-20">
               <Inbox size={44} />
               <div className="text-base-content font-bold">No pending invites</div>
-              <p className="m-0 max-w-[280px] text-[13px]">
-                Direct invites people send you will show up here. Press Sync to check for new ones.
-              </p>
             </div>
           ) : (
             <div className="flex flex-col gap-3">
@@ -130,10 +139,7 @@ function InviteRow({ invite }: { invite: ConcordDirectInvite }) {
           {name.slice(0, 2).toUpperCase()}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="font-semibold truncate flex items-center gap-1.5">
-            <ShieldCheck size={15} className="text-success shrink-0" />
-            {name}
-          </div>
+          <div className="font-semibold truncate">{name}</div>
           <div className="text-[11px] opacity-60 truncate flex items-center gap-1 mt-0.5">
             <UserAvatar pubkey={invite.inviter} className="w-4 h-4" />
             invited by <UserName pubkey={invite.inviter} />

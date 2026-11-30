@@ -22,10 +22,12 @@ export async function sendThreadReply(
     onProgress: (progress: Media.ConcordUploadProgress) => void;
   },
 ): Promise<void> {
-  const parentEvent = await community.channelStore(channelId).getEvent(parent.id);
+  const channel = community.getChannel(channelId);
+  if (!channel) throw new Error("The channel is unavailable");
+  const parentEvent = await channel.findRumor(parent.id);
   if (!parentEvent) throw new Error("Reply target is not loaded");
   if (!media?.files.length) {
-    await community.replyToThread(channelId, parentEvent, text, emojis);
+    await channel.replyToThread(parentEvent, text, emojis);
     return;
   }
   const attachments: MediaAttachment[] = [];
@@ -53,7 +55,7 @@ export async function sendThreadReply(
     comment = await MediaAttachmentOperations.addMediaAttachments(attachments)(comment);
     comment = await includeMediaEncryption(encryption)(comment);
   }
-  await community.sendEvent(channelId, comment, {});
+  await channel.sendEvent(comment);
 }
 
 export async function sendEditWithEmojis(
@@ -64,5 +66,7 @@ export async function sendEditWithEmojis(
   emojis?: Emoji[],
 ): Promise<void> {
   if (!community) return;
-  await community.editMessage(channelId, targetId, text, emojis);
+  const channel = community.getChannel(channelId);
+  if (!channel) throw new Error("The channel is unavailable");
+  await channel.editMessage(targetId, text, emojis);
 }

@@ -1,22 +1,15 @@
 // Per-channel unread counts for the sidebar badges.
 //
-// This works without any extra subscriptions because ConcordCommunity runs ONE
-// live subscription (kind 1059 by author) covering every plane and routes each
-// decoded rumor into its per-channel store — creating that store on demand. So a
-// channel you have never opened still accumulates rumors, and they hydrate from
-// the IndexedDB rumor cache on reload. We just count what is already there.
-//
-// Shares the authority-aware projection with chat, threads and mentions.
+// Counts the SDK's bounded, authority-aware message window without constructing
+// chat presentation rows or opening additional reaction/effect queries.
 
 import { useEffect, useMemo, useState } from "react";
-import { auditTime, combineLatest, map } from "rxjs";
-import { use$ } from "applesauce-react/hooks";
 import type { ConcordCommunity } from "@applesauce/concord";
 import { ensureBaseline, getLastRead, getReadState, markRead } from "../services/read-state";
 import { useReadState } from "../hooks/use-read-state";
 import type { ChatMessage } from "./fold";
 import { mentions } from "./mentions";
-import { channelProjection } from "./projection";
+import { useBadgeEntries, type BadgeMessage } from "./badge-messages";
 
 /** Unread summary for one channel. */
 export interface ChannelUnread {
@@ -29,13 +22,7 @@ export interface ChannelUnread {
 export type UnreadMap = Record<string, ChannelUnread>;
 
 const EMPTY: UnreadMap = {};
-const NO_ENTRIES: (readonly [string, ChatMessage[]])[] = [];
-
-// Coalesce store churn: a burst of arriving rumors (or a cache hydrate, which
-// adds every cached rumor one by one) would otherwise re-count on every add.
-const SETTLE_MS = 250;
-
-export function summarize(rumors: ChatMessage[], lastRead: number, pubkey: string): ChannelUnread {
+export function summarize(rumors: (BadgeMessage & { deleted?: boolean; edited?: string })[], lastRead: number, pubkey: string): ChannelUnread {
   let count = 0;
   let mention = false;
   for (const r of rumors) {
@@ -68,22 +55,7 @@ export function useUnreadCounts(
     if (cid && pubkey) ensureBaseline(pubkey, cid);
   }, [cid, pubkey]);
 
-  // Depend on the joined ids, not the array identity — `state.channels` is
-  // rebuilt on every control-plane fold, which would otherwise resubscribe
-  // every channel's timeline on each emission.
-  const idsKey = useMemo(() => [...channelIds].sort().join(","), [channelIds]);
-
-  const rumors$ = useMemo(() => {
-    if (!community || !cid || !idsKey) return undefined;
-    const ids = idsKey.split(",");
-    return combineLatest(
-      ids.map((id) =>
-        channelProjection(community, id).pipe(map((view) => [id, view.messages] as const)),
-      ),
-    ).pipe(auditTime(SETTLE_MS));
-  }, [community, cid, idsKey]);
-
-  const entries = use$(rumors$) ?? NO_ENTRIES;
+  const entries = useBadgeEntries(community, channelIds, !!cid && !!pubkey);
 
   // Counting is separate from the subscription so a read-state change (marking a
   // channel read) recomputes without resubscribing every store.

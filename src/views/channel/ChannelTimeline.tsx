@@ -1,4 +1,4 @@
-import { memo, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { Hand } from "lucide-react";
 import { groupMessages } from "../../helpers/util";
@@ -26,6 +26,8 @@ function NewMessagesDivider() {
   );
 }
 
+const HISTORY_STATUS_HEIGHT = 40;
+
 export const ChannelTimeline = memo(function ChannelTimeline({
   ref,
   messages,
@@ -42,6 +44,11 @@ export const ChannelTimeline = memo(function ChannelTimeline({
   onJumpToMessage,
   onThread,
   onAtBottomChange,
+  historyLoading,
+  historyLocalEnd,
+  historyError,
+  onLoadOlder,
+  onRetryHistory,
 }: {
   ref: React.Ref<ChannelTimelineHandle>;
   messages: ChatMessage[];
@@ -58,6 +65,11 @@ export const ChannelTimeline = memo(function ChannelTimeline({
   onJumpToMessage: (id: string) => void;
   onThread: (m: ChatMessage) => void;
   onAtBottomChange: (atBottom: boolean) => void;
+  historyLoading: boolean;
+  historyLocalEnd: boolean;
+  historyError?: string;
+  onLoadOlder?: () => void;
+  onRetryHistory?: () => void;
 }) {
   const byId = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
   // Collapse consecutive messages from the same author (within 2 min) into one
@@ -100,7 +112,8 @@ export const ChannelTimeline = memo(function ChannelTimeline({
     anchorTo: "end",
     followOnAppend: true,
     scrollEndThreshold: 80,
-    paddingStart: 16,
+    // Room for the history status above the oldest message.
+    paddingStart: HISTORY_STATUS_HEIGHT,
     paddingEnd: 16,
     onChange: onVirtualChange,
   });
@@ -158,25 +171,35 @@ export const ChannelTimeline = memo(function ChannelTimeline({
   }, [rows.length, width, virtualizer]);
 
   const items = virtualizer.getVirtualItems();
+  const firstVisibleIndex = items[0]?.index ?? 0;
+  useEffect(() => {
+    if (!historyLoading && !historyLocalEnd && !historyError && firstVisibleIndex < 10) onLoadOlder?.();
+  }, [firstVisibleIndex, historyLoading, historyLocalEnd, historyError, onLoadOlder, messages]);
   // Keep a short conversation bottom-aligned without reversing scroll offsets.
   const total = virtualizer.getTotalSize();
   const topInset = Math.max(0, (virtualizer.scrollRect?.height ?? 0) - total);
 
   return (
-    <div className="flex-1 flex min-h-0">
+    <div className="flex-1 flex flex-col min-h-0">
       <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden [overflow-anchor:none]" ref={scrollRef}
         onWheel={() => virtualizer.cancelScroll()}
         onTouchStart={() => virtualizer.cancelScroll()}
         onKeyDown={(event) => {
           if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(event.key)) virtualizer.cancelScroll();
         }}>
-        {messages.length === 0 ? (
+        {messages.length === 0 && !historyLoading && !historyError ? (
           <div className="flex-1 flex flex-col items-center justify-center text-base-content/60 gap-2 text-center p-10">
             <div className="flex items-center justify-center"><Hand size={48} /></div>
-            <div>This is the beginning of #{channelName}. Say hello!</div>
+            <div>No messages loaded in #{channelName} yet.</div>
           </div>
         ) : (
           <div className="relative w-full" style={{ height: total + topInset }}>
+            <div role="status" className="absolute left-0 flex w-full items-center justify-center gap-2 px-4 text-xs text-base-content/60"
+              style={{ top: topInset, height: HISTORY_STATUS_HEIGHT }}>
+              {historyError ? <><span>{historyError}</span><button type="button" className="btn btn-ghost btn-xs" onClick={onRetryHistory}>Retry</button></>
+                : historyLoading ? <><span className="loading loading-spinner loading-xs" /> Loading history…</>
+                : historyLocalEnd ? "No older messages stored locally. Synced history appears automatically." : null}
+            </div>
             {items.map((item) => {
               const layout = rows[item.index];
               const m = layout.message;

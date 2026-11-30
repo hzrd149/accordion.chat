@@ -1,14 +1,13 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
-import { ArrowLeft, Hash, Lock, MessageSquare, Plus, UserPlus, Users, Wrench } from "lucide-react";
+import { ArrowLeft, Hash, Lock, MessageSquare, Pin, Plus, UserPlus, Users, Wrench } from "lucide-react";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { useCommunity } from "../../hooks/use-community";
-import { useMessages } from "../../chat/useMessages";
+import { useChannelFeed } from "../../hooks/use-channel-feed";
 import type { ChatMessage } from "../../chat/fold";
 import { useMarkRead, useNewMessagesDivider } from "../../chat/useUnread";
 import { useDevMode } from "../../hooks/use-dev-mode";
 import { ForumPosts } from "../../components/ForumPosts";
-import { ChannelPins } from "../../components/ChannelPins";
 import { DirectInviteModal } from "../../components/DirectInviteModal";
 import { DEFAULT_REACTIONS, type Emoji } from "../../helpers/emoji";
 import { useFavoriteEmojis } from "../../hooks/use-favorite-emojis";
@@ -20,6 +19,7 @@ import { ChannelTimeline, type ChannelTimelineHandle } from "./ChannelTimeline";
 import { ChannelComposer } from "./ChannelComposer";
 import { PrivateChannelDebugModal } from "./PrivateChannelDebugModal";
 import { ThreadView } from "./ThreadView";
+import { PinsPanel } from "./PinsPanel";
 import type { ReplyTarget } from "./types";
 
 const NO_CHANNELS: ChannelMetadata[] = [];
@@ -35,8 +35,10 @@ export function ChannelView({
   mobileNav,
   threadsOpen,
   membersOpen,
+  pinsOpen,
   onToggleThreads,
   onToggleMembers,
+  onTogglePins,
   onOpenThread,
 }: {
   cid: string;
@@ -46,16 +48,19 @@ export function ChannelView({
   membersOpen: boolean;
   onToggleThreads: () => void;
   onToggleMembers: () => void;
+  pinsOpen: boolean;
+  onTogglePins: () => void;
   onOpenThread: (id: string) => void;
 }) {
   const community = useCommunity(cid);
   const account = useActiveAccount();
   const pubkey = account?.pubkey ?? "";
-  const metadata = use$(community?.metadata$);
   const channels = use$(community?.channelViews$) ?? NO_CHANNELS;
   const dissolved = use$(community?.dissolved$) ?? false;
-  const messages = useMessages(community, channelId);
+  const feed = useChannelFeed(community, channelId);
+  const messages = feed.messages;
   const channel = channels.find((c) => c.channel_id === channelId);
+  const topic = channel?.topic;
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { state } = useLocation();
@@ -88,6 +93,19 @@ export function ChannelView({
   const [viewChoice, setViewChoice] = useState<{ jumpTargetId: string | null; timeline: boolean }>();
   const showTimeline = !isForum || (viewChoice?.jumpTargetId === jumpTargetId ? viewChoice.timeline : Boolean(jumpTargetId));
   const pendingJump = useRef<string | null>(null);
+  const [jumpError, setJumpError] = useState<string>();
+  const { seekMessage } = feed;
+  useEffect(() => {
+    const id = jumpTargetId ?? postId;
+    if (!id) return;
+    let canceled = false;
+    void seekMessage(id).then((found) => {
+      if (!canceled) setJumpError(found ? undefined : "This message is not available in local history.");
+    }).catch(() => {
+      if (!canceled) setJumpError("Could not load this message from local history.");
+    });
+    return () => { canceled = true; };
+  }, [jumpTargetId, postId, seekMessage]);
   const [replyTo, setReplyTo] = useState<ReplyTarget | null>(null);
   const [directInviteOpen, setDirectInviteOpen] = useState(false);
   const [privateDebugOpen, setPrivateDebugOpen] = useState(false);
@@ -95,6 +113,7 @@ export function ChannelView({
   const devMode = useDevMode();
   const canCreateInvite = use$(() => community?.can$(PERM.CREATE_INVITE), [community]) ?? false;
   const canManageChannels = use$(() => community?.can$(PERM.MANAGE_CHANNELS), [community]) ?? false;
+  const pinCount = use$(() => community?.getChannel(channelId)?.pins$, [community, channelId])?.length ?? 0;
 
   // Messages are folded oldest → newest, so the tail is the read cursor.
   const newestMs = messages.length ? messages[messages.length - 1].ms : 0;
@@ -143,27 +162,34 @@ export function ChannelView({
   const composingPost = isForum && !showTimeline && newPostOpen;
 
   const jumpToMessage = useCallback((id: string) => {
-    if (timelineRef.current) {
-      timelineRef.current.scrollToMessage(id);
-    } else {
+    if (timelineRef.current?.scrollToMessage(id)) return;
+    if (!timelineRef.current) {
       setViewChoice({ jumpTargetId, timeline: true });
-      pendingJump.current = id;
     }
-  }, [jumpTargetId]);
+    pendingJump.current = id;
+    void seekMessage(id).then((found) => {
+      setJumpError(found ? undefined : "This message is not available in local history.");
+    }).catch(() => setJumpError("Could not load this message from local history."));
+  }, [jumpTargetId, seekMessage]);
   const openMessageThread = useCallback((message: ChatMessage) => {
     onOpenThread(message.id);
   }, [onOpenThread]);
 
   return (
+    <>
     <div className="flex-1 flex flex-col min-w-0 bg-base-100 relative">
       <div className="h-12 safe-topbar flex items-center px-4 gap-2 border-b border-base-300 shadow-sm shrink-0">
         {mobileNav}
         <span className="inline-flex items-center text-base-content/60">
           {channel?.private ? <Lock size={20} /> : <Hash size={20} />}
         </span>
-        <span className="font-semibold text-base-content">{channel?.name}</span>
-        <span className="text-base-content/60 text-[13px] border-l border-base-300 pl-2 ml-1 max-md:hidden">{metadata?.description}</span>
-        <div className="flex-1" />
+        <span className="font-semibold text-base-content shrink-0">{channel?.name}</span>
+        {topic && (
+          <span className="flex-1 min-w-0 truncate text-base-content/60 text-[13px] border-l border-base-300 pl-2 ml-1 max-md:hidden" title={topic}>
+            {topic}
+          </span>
+        )}
+        <div className={topic ? "md:hidden flex-1" : "flex-1"} />
         {channel && <ChannelCallButton cid={cid} channelId={channelId} name={channel.name} />}
         {devMode && channel?.private && (
           <button
@@ -182,6 +208,15 @@ export function ChannelView({
         >
           <UserPlus size={18} />
         </button>
+        {!postId && community && <button
+          className={`btn btn-ghost btn-sm btn-circle relative ${pinsOpen ? "btn-active" : ""}`}
+          title="Pinned messages"
+          aria-pressed={pinsOpen}
+          onClick={onTogglePins}
+        >
+          <Pin size={18} />
+          {pinCount > 0 && <span className="badge badge-xs badge-neutral absolute -top-0.5 -right-0.5 min-w-4 px-1">{pinCount}</span>}
+        </button>}
         {!postId && <button className={`btn btn-ghost btn-sm btn-circle ${threadsOpen ? "btn-active" : ""}`} title="Threads" onClick={onToggleThreads}>
           <MessageSquare size={18} />
         </button>}
@@ -207,7 +242,19 @@ export function ChannelView({
         />
       )}
       {channel && <VoiceCallPanel cid={cid} channelId={channelId} name={channel.name} />}
-      {!postId && community && <ChannelPins key={channelId} community={community} channelId={channelId} onJump={jumpToMessage} />}
+      {jumpError && <p role="status" className="px-4 py-2 text-sm text-warning">{jumpError}</p>}
+      {feed.anchored && <button type="button" className="btn btn-ghost btn-sm shrink-0" onClick={() => {
+        pendingJump.current = null;
+        positionedFor.current = undefined;
+        setJumpError(undefined);
+        setSearchParams((previous) => {
+          const next = new URLSearchParams(previous);
+          next.delete("msg");
+          next.delete("post");
+          return next;
+        }, { replace: true });
+        feed.latest?.();
+      }}>Return to latest messages</button>}
       {!postId && isForum && channelAccessible && (
         <div role="group" aria-label="Channel view" className="flex flex-wrap items-center gap-2 border-b border-base-300 px-4 py-2">
           <button type="button" className={`btn min-h-11 text-base ${!showTimeline ? "btn-active" : "btn-ghost"}`}
@@ -226,7 +273,8 @@ export function ChannelView({
         </div>
       )}
       {isForum && channelAccessible && (!showTimeline || postId) && (
-        <ForumPosts messages={messages} onOpenThread={navigateToPost} hidden={Boolean(postId) || (composingPost && canWrite)} />
+        <ForumPosts messages={messages} onOpenThread={navigateToPost} hidden={Boolean(postId) || (composingPost && canWrite)}
+          loading={feed.loading} localEnd={feed.localEnd} error={feed.error} onLoadOlder={feed.loadOlder} onRetry={feed.retry} />
       )}
       {postId ? (
         <>
@@ -244,10 +292,15 @@ export function ChannelView({
         </>
       ) : (!isForum || !channelAccessible || showTimeline) && (
         <ChannelTimeline
-          key={`timeline:${pubkey}:${cid}:${channelId}`}
+          key={`timeline:${pubkey}:${cid}:${channelId}:${feed.anchored}`}
           ref={timelineRef}
           onAtBottomChange={setAtBottom}
           messages={messages}
+          historyLoading={feed.loading}
+          historyLocalEnd={feed.localEnd}
+          historyError={feed.error}
+          onLoadOlder={feed.loadOlder}
+          onRetryHistory={feed.retry}
           channelName={channel?.name}
           ownerPubkey={community?.material.owner ?? ""}
           myPubkey={pubkey}
@@ -276,5 +329,10 @@ export function ChannelView({
         />
       )}
     </div>
+    {pinsOpen && !postId && community && (
+      <PinsPanel key={channelId} community={community} channelId={channelId} canWrite={canWrite}
+        onJump={jumpToMessage} onClose={onTogglePins} />
+    )}
+    </>
   );
 }

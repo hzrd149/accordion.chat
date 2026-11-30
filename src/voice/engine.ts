@@ -1,13 +1,13 @@
 // The app-side CORD-07 voice runtime, per community.
 //
 // applesauce-concord derives the CORD-07 keys (`voiceKeysFor`) and routes kind-23313
-// presence rumors into the channel's own plane store — its receive funnel decodes the
+// presence rumors into the channel's live-only ephemeral$ — its receive funnel decodes the
 // ephemeral (21059) wrap and applies the CORD-03 channel/epoch binding check before
-// storing. So this engine runs no subscription of its own: it reads presence straight
-// off `community.channelStore(id)` and owns only what the package leaves to the client
+// emitting. So this engine runs no relay subscription of its own and owns only
+// what the package leaves to the client
 // — the presence fold, the heartbeat, and the join/leave lifecycle.
 //
-// Publishing goes through `community.sendEvent(..., {ephemeral})`, whose local echo the
+// Publishing goes through `community.messaging.sendEvent(..., {ephemeral})`, whose local echo the
 // community's publish path skips for ephemeral wraps — so we self-reflect our own
 // presence into the fold directly, which is our only source for our own roster tile.
 
@@ -57,7 +57,7 @@ export class VoiceEngine {
   }
 
   /** The folded call-presence view for a channel (CORD-07 §4). Lazily opens the
-   *  read off the channel's plane store on first use. */
+   *  live-only read on first use. */
   getVoicePresence$(channelId: string): BehaviorSubject<VoicePresenceFold> {
     let subj = this.presence$.get(channelId);
     if (!subj) {
@@ -70,23 +70,19 @@ export class VoiceEngine {
   }
 
   /**
-   * Read presence off the channel's own plane store. The package's receive funnel
+   * Read presence off the channel's live-only signals. The package's receive funnel
    * has already decoded the ephemeral wrap under the channel's conv key and applied
    * the CORD-03 channel/epoch binding check, so a replayed prior-epoch ping never
    * reaches us — all that's left is the presence shape and the fold.
    */
   private openPresenceSub(channelId: string): void {
-    const sub = this.community
-      .channelStore(channelId)
-      .timeline([{ kinds: [VOICE_PRESENCE_KIND] }])
-      .subscribe((rumors) => {
-        let changed = false;
-        for (const rumor of rumors) {
-          const entry = parsePresence(rumor);
-          if (entry && this.accept(channelId, entry)) changed = true;
-        }
-        if (changed) this.recompute(channelId);
-      });
+    const channel = this.community.getChannel(channelId);
+    if (!channel) return;
+    const sub = channel.ephemeral$.subscribe((rumor) => {
+      if (rumor.kind !== VOICE_PRESENCE_KIND) return;
+      const entry = parsePresence(rumor);
+      if (entry) this.ingestEntry(channelId, entry);
+    });
     this.subs.set(channelId, sub);
   }
 
@@ -179,7 +175,7 @@ export class VoiceEngine {
       tags: presenceTags(status, identity, broker),
     };
     // sendEvent binds channel/epoch/ms and publishes the ephemeral (21059) wrap.
-    const rumorId = await this.community.sendEvent(channelId, template, { ephemeral: true });
+    const rumorId = await this.community.messaging.sendEvent(channelId, template, { ephemeral: true });
     this.ingestEntry(channelId, {
       author: this.community.pubkey,
       status,

@@ -10,7 +10,7 @@
 // Downloading, decryption, integrity checks and ciphertext persistence belong to
 // Concord's media services; this module only owns upload encryption.
 
-import { sha256 } from "@noble/hashes/sha2.js";
+import { getCryptoBackend } from "@applesauce/concord/helpers";
 import { toHex, randomBytes } from "./bytes";
 import { assertMediaUploadSize } from "./media-policy";
 
@@ -30,6 +30,7 @@ export async function encryptImageBlob(
   file: File | Blob,
 ): Promise<{ ciphertext: Uint8Array; key: string; nonce: string; hash: string }> {
   assertMediaUploadSize(file);
+  const backend = getCryptoBackend();
   const plaintext = new Uint8Array(await file.arrayBuffer());
   const keyBytes = randomBytes(32);
   const nonceBytes = randomBytes(NONCE_BYTES);
@@ -39,6 +40,6 @@ export async function encryptImageBlob(
     ciphertext: new Uint8Array(ct),
     key: toHex(keyBytes),
     nonce: toHex(nonceBytes),
-    hash: toHex(sha256(plaintext)),
+    hash: toHex(await backend.digest(plaintext)),
   };
 }

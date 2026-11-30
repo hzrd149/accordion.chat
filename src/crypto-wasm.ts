@@ -1,25 +1,18 @@
-// Fast signature verification via nostr-wasm (libsecp256k1 compiled to WASM).
-//
-// nostr-tools' default `verifyEvent` verifies Schnorr signatures with the pure-JS
-// `@noble/curves`, which dominates CPU when a Concord client decodes its planes:
-// EVERY gift wrap (control/guestbook/every channel/voice presence) has its inner
-// seal signature checked (`getWrapSeal → verifyWrappedEvent`), on top of ordinary
-// public-event verification in the EventStore. Swapping in nostr-wasm's WASM
-// verifier (~10–50× faster) is the single biggest win.
-//
-// nostr-wasm also hashes the event id in-WASM during verify, so the id-hash on the
-// hot verification path rides along. (Event *creation* still hashes with @noble's
-// sync sha256 — correct: WebCrypto's `subtle.digest` is async and its per-call
-// overhead makes it slower than @noble for event-sized inputs, and it can't be
-// used in nostr-tools' synchronous `getEventHash` anyway.)
+// Select supported Nostr WASM operations independently of signature-check policy.
+// Concord retains Noble for unsupported primitives and WebCrypto for media.
 
 import { initNostrWasm } from "nostr-wasm";
-import { setNostrWasm, verifyEvent as wasmVerifyEvent } from "nostr-tools/wasm";
+import {
+  setNostrWasm, verifyEvent as wasmVerifyEvent,
+  finalizeEvent, generateSecretKey, getPublicKey,
+} from "nostr-tools/wasm";
+import { createCryptoBackend, setCryptoBackend, type CryptoBackend } from "@applesauce/concord/helpers";
 import { setVerifyWrappedEventMethod, verifiedSymbol, type VerifyEventMethod } from "applesauce-core/helpers";
 import type { EventStore } from "applesauce-core";
 import { OptimisticEventVerifier } from "applesauce-core/event-store";
 import { verifyEvent as jsVerifyEvent } from "nostr-tools/pure";
 import { signatureVerificationMode$ } from "./services/signature-verification";
+import { cryptoImplementation$, cryptoStatus$ } from "./services/crypto";
 
 type Verifier = NonNullable<EventStore["verifyEvent"]>;
 type MemoEvent = Parameters<Verifier>[0] & { [verifiedSymbol]?: boolean };
@@ -39,25 +32,17 @@ export function verifyEventWasm(event: Parameters<Verifier>[0]): boolean {
   const cached = memo[verifiedSymbol];
   if (typeof cached === "boolean") return cached;
   const valid = wasmVerifyEvent(event);
-  memo[verifiedSymbol] = valid;
+  Object.defineProperty(memo, verifiedSymbol, { value: valid, configurable: true, writable: true });
   return valid;
 }
 
-/**
- * Apply the persisted verification mode and initialize its WASM backend:
- *   - `eventStore.verifyEvent` — every event added to the shared store.
- *   - `setVerifyWrappedEventMethod` — the wrapped-event verifier applesauce-core's
- *     gift-wrap/zap helpers and the Concord seal path (`verifyWrappedEvent`) use.
- *
- * Non-blocking by design: until the WASM instantiates (a few ms), verification
- * uses a pure-JS backend in verifying modes. Resolves when initialization finishes.
- * RumorStores are untouched (they verify by re-hashing the id, not a signature).
- */
-export async function enableWasmVerification(eventStore: EventStore): Promise<void> {
-  // The base signature check for every verifying mode. Starts on pure JS and is
-  // swapped to WASM once initialized; the optimistic verifier reads it through a
-  // closure so its sampled checks pick up the swap without being rebuilt.
+/** Install once for the lifetime of the application's shared EventStore. */
+export function initializeCrypto(eventStore: EventStore): Promise<void> {
+  const javascriptBackend = createCryptoBackend();
   let verify: Verifier = jsVerifyEvent;
+  let wasmBackend: CryptoBackend | undefined;
+  let initialization: Promise<void> | undefined;
+  let failed = false;
   const optimistic = new OptimisticEventVerifier({
     verifyEvent: (event) => verify(event),
     storage: {
@@ -75,18 +60,35 @@ export async function enableWasmVerification(eventStore: EventStore): Promise<vo
       : mode === "optimistic" ? optimistic.verifyEvent : verify;
     eventStore.verifyEvent = selected;
     setVerifyWrappedEventMethod(selected as VerifyEventMethod);
+    // Policy affects inbound verification only, never signing or derivation.
+    const backend = cryptoImplementation$.value === "wasm" && wasmBackend
+      ? wasmBackend : javascriptBackend;
+    setCryptoBackend(createCryptoBackend({
+      ...backend,
+      verifyEvent: selected,
+      verifyWrappedEvent: selected,
+    }));
   };
-  // One subscription for the lifetime of the application's shared EventStore.
   signatureVerificationMode$.subscribe(apply);
-  try {
-    const wasm = await initNostrWasm();
-    setNostrWasm(wasm);
-    verify = verifyEventWasm;
-    // Read the latest preference: it may have changed during initialization.
+  const selectBackend = () => {
+    const wantsWasm = cryptoImplementation$.value === "wasm";
+    verify = wantsWasm && wasmBackend ? verifyEventWasm : jsVerifyEvent;
+    cryptoStatus$.next(!wantsWasm ? "javascript" : wasmBackend ? "wasm" : failed ? "fallback" : "loading");
     apply();
-    console.info("[concord] nostr-wasm signature verifier ready");
-  } catch (err) {
-    // Verifying modes retain the pure-JS backend; disabled mode stays disabled.
-    console.warn("[concord] nostr-wasm init failed; using JS verification", err);
-  }
+    if (wantsWasm && !initialization) {
+      initialization = initNostrWasm().then((wasm) => {
+        setNostrWasm(wasm);
+        wasmBackend = createCryptoBackend({
+          generateSecretKey, getPublicKey, finalizeEvent,
+          verifyEvent: verifyEventWasm,
+          verifyWrappedEvent: verifyEventWasm,
+        });
+      }).catch((err: unknown) => {
+        failed = true;
+        console.warn("[concord] nostr-wasm init failed; using JavaScript crypto", err);
+      }).then(selectBackend);
+    }
+  };
+  cryptoImplementation$.subscribe(selectBackend);
+  return initialization ?? Promise.resolve();
 }

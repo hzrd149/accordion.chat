@@ -34,7 +34,13 @@ export function registerAccountResource(pubkey: string, dispose: () => Promise<v
   const owner = lifetime(pubkey);
   let closing: Promise<void> | undefined;
   const close = () => {
-    closing ??= Promise.resolve().then(dispose).finally(() => owner.resources.delete(close));
+    closing ??= Promise.resolve().then(dispose).then(() => {
+      owner.resources.delete(close);
+    }, (error: unknown) => {
+      // A failed drain/close remains a barrier on every subsequent logout retry.
+      closing = undefined;
+      throw error;
+    });
     return closing;
   };
   if (owner.retired) {

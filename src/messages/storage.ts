@@ -1,8 +1,8 @@
-import { Databases } from "@applesauce/concord";
 import { AsyncRumorStore } from "applesauce-core/event-store";
 import { IndexedDBConversationIndexStore } from "applesauce-extra/messages";
 import { createConcordStorage } from "../services/concord-storage";
 import { accountStorageLease, registerAccountResource } from "../services/account-lifecycle";
+import { MessageRumorDatabase } from "./rumor-database";
 
 /** Reuse the device-encrypted storage adapter with a disjoint account namespace.
  * Neither drafts nor decrypted envelope/seal contents enter the public cache.
@@ -13,12 +13,12 @@ export async function openMessageStorage(pubkey: string) {
   assertActive();
   const encrypted = createConcordStorage(`dm:${pubkey}`);
   const openingIndex = IndexedDBConversationIndexStore.open(`accordion:dm-index:${pubkey}`);
-  const rumorDatabases = Databases.createIndexedDBDatabaseFactory(pubkey, { prefix: "accordion:dm-rumors:v1" });
-  const rumorStore = new AsyncRumorStore({ database: rumorDatabases("nip17", "inbox") });
+  const database = new MessageRumorDatabase(`accordion:dm-rumors:v1:${JSON.stringify([pubkey, "nip17", "inbox"])}`);
+  const rumorStore = new AsyncRumorStore({ database });
   const close = registerAccountResource(pubkey, async () => {
     rumorStore.dispose();
     (await openingIndex.catch(() => undefined))?.close();
-    await Promise.all([rumorDatabases.close(), encrypted.close()]);
+    await Promise.all([database.close(), encrypted.close()]);
   });
   let conversationIndex: IndexedDBConversationIndexStore;
   try {

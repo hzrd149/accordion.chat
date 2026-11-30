@@ -8,6 +8,6 @@ export function useInvites() {
   return {
     invites: inbox.invites,
     count: inbox.invites.length,
-    status: inbox.pending.length ? `${inbox.pending.length} invites waiting to unlock` : "",
+    pending: inbox.pending.length,
   };
 }

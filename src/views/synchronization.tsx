@@ -1,24 +1,28 @@
-import type { ConcordCommunityStatus, ConcordDiagnostic, ConcordPrivateChannelStatus } from "@applesauce/concord";
+import type { ConcordCommunity, ConcordCommunityStatus, ConcordPlaneSyncCoverage, ConcordPrivateChannelStatus } from "@applesauce/concord";
 import { normalizeURL } from "applesauce-core/helpers/url";
 import { use$ } from "applesauce-react/hooks";
-import { Activity, CircleCheck, CircleMinus, Inbox, Loader2, Lock, Radio } from "lucide-react";
+import { Activity, CircleCheck, CircleMinus, Database, Gauge, History, Inbox, Loader2, Lock, Radio } from "lucide-react";
+import { useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { debounce, distinctUntilChanged, map, of, timer } from "rxjs";
+import { asyncScheduler, debounce, distinctUntilChanged, map, of, throttleTime, timer } from "rxjs";
 import type { Observable } from "rxjs";
 import { RelayInfo } from "../components/ServerInfo";
 import { ConcordDataCoverage } from "../components/ConcordDataCoverage";
+import { summarizeRelaySyncMethods, summarizeSyncCoverage, type RelaySyncMethods } from "../helpers/concord-sync-coverage";
+import { planeLabels, rumorKindLabel, type PlaneLabel } from "../helpers/concord-plane-labels";
+import { CommunityListSyncStatus } from "../components/CommunityListSyncStatus";
 import { useCommunity } from "../hooks/use-community";
 import { useConcord } from "../hooks/use-concord";
 import { pool } from "../nostr";
 import { activeConcordAutomation } from "../services/concord-automation";
-import { DIRECT_INVITE_ACTIVITY, syncActivity$ } from "../services/concord-sync-activity";
+import { syncActivity$ } from "../services/concord-sync-activity";
 
 const phaseLabels = {
-  idle: "Waiting to sync",
-  syncing: "Preparing live sync",
-  live: "Live sync ready",
+  idle: "Waiting",
+  syncing: "Syncing",
+  live: "Live",
   removed: "Access removed",
-  error: "Sync failed",
+  error: "Failed",
   dissolved: "Dissolved",
 };
 
@@ -27,11 +31,11 @@ function Status({ status }: { status: ConcordCommunityStatus | ConcordPrivateCha
     : status.phase === "syncing" ? "badge-info"
     : status.phase === "live" && status.connected ? "badge-success" : "badge-ghost";
   const label = status.error ? phaseLabels.error
-    : status.phase === "live" && !status.connected ? "Live sync ready · offline"
+    : status.phase === "live" && !status.connected ? "Live · offline"
     : phaseLabels[status.phase];
   return (
-    <span className={`badge badge-soft h-auto py-1 text-base ${tone}`}>
-      {status.phase === "syncing" && !status.error && <Loader2 size={16} className="motion-safe:animate-spin" aria-hidden="true" />}
+    <span className={`badge badge-soft badge-sm ${tone}`}>
+      {status.phase === "syncing" && !status.error && <Loader2 size={12} className="motion-safe:animate-spin" aria-hidden="true" />}
       {label}
     </span>
   );
@@ -47,229 +51,412 @@ function settleEmpty<T>(isEmpty: (value: T) => boolean) {
 
 const settleRelayTargets = settleEmpty<string[]>((urls) => !urls.length);
 
-function Issues({ issues }: { issues: readonly ConcordDiagnostic[] }) {
+type SyncTab = { id: string; label: ReactNode; render: () => ReactNode };
+
+/** Full-width tabs; only the selected tab mounts (and subscribes). */
+function Tabs({ tabs }: { tabs: SyncTab[] }) {
+  const [selected, setSelected] = useState<string>();
+  const panelId = useId();
+  const active = tabs.find((tab) => tab.id === selected) ?? tabs[0];
   return (
-    <ul className="space-y-2">
-      {issues.map(({ stage, error, key }, index) => (
-        <li key={index} className="rounded-box bg-warning/10 px-3 py-2 wrap-anywhere">
-          <span className="font-medium">{stage.replaceAll("-", " ")}</span>
-          {key && <span className="ml-2 font-mono text-base">{key}</span>}
-          <p>{error instanceof Error ? error.message : String(error)}</p>
-        </li>
-      ))}
-    </ul>
+    <div className="min-w-0">
+      <div role="tablist" className="tabs tabs-border overflow-x-auto border-b border-base-300 px-2">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={tab.id === active?.id}
+            aria-controls={panelId}
+            className={`tab gap-2 whitespace-nowrap ${tab.id === active?.id ? "tab-active" : ""}`}
+            onClick={() => setSelected(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+      {active && <div id={panelId} role="tabpanel" className="min-w-0">{active.render()}</div>}
+    </div>
   );
 }
 
-function Relays({ urls }: { urls: string[] }) {
+const safeNormalize = (url: string) => {
+  try {
+    return normalizeURL(url);
+  } catch {
+    return url;
+  }
+};
+
+/** Which sync method finite reads used against one relay, in plain language. */
+function SyncMethod({ methods }: { methods: RelaySyncMethods | undefined }) {
+  if (!methods || (!methods.negentropy && !methods.request)) {
+    return methods?.supportsNegentropy === false
+      ? <span className="badge badge-soft badge-sm badge-warning">No negentropy support</span>
+      : <span className="badge badge-soft badge-sm badge-ghost">Not synced yet</span>;
+  }
+  if (!methods.request) return <span className="badge badge-soft badge-sm badge-success">Negentropy sync</span>;
+  const label = methods.negentropy ? `Negentropy · ${methods.request} paginated fallback${methods.request === 1 ? "" : "s"}`
+    : methods.supportsNegentropy === false ? "Paginated · no negentropy support"
+    : "Paginated fallback";
+  return <span className="badge badge-soft badge-sm badge-warning">{label}</span>;
+}
+
+function Relays({ urls, methods }: { urls: string[]; methods?: ReadonlyMap<string, RelaySyncMethods> }) {
   const statuses = use$(pool.status$);
   return (
-    <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-2">
-      {urls.map((url) => {
-        let connected = statuses?.[url]?.connected ?? false;
-        try {
-          connected = statuses?.[normalizeURL(url)]?.connected ?? connected;
-        } catch {
-          // Keep invalid relay targets visible as disconnected.
-        }
-        const StatusIcon = connected ? CircleCheck : CircleMinus;
-        const label = connected ? "Connected" : "Disconnected";
-        return <li key={url} className="flex min-w-0 items-center gap-2 rounded-md bg-base-200 px-2 py-1.5">
-          <RelayInfo url={url} identityOnly />
-          <span className={`shrink-0 ${connected ? "text-success" : "text-base-content/60"}`} title={label}>
-            <StatusIcon size={17} aria-hidden="true" />
-            <span className="sr-only">{label}</span>
-          </span>
-        </li>;
-      })}
-    </ul>
-  );
-}
-
-function CommunitySync({ id }: { id: string }) {
-  const client = useConcord();
-  const community = useCommunity(id);
-  const metadata = use$(community?.metadata$);
-  const channels = use$(() => community?.channelViews$.pipe(
-    settleEmpty((views) => !views.some((channel) => channel.private && !channel.deleted)),
-  ), [community]);
-  const status = use$(community?.status$);
-  const privateStatus = use$(community?.privateChannelStatus$);
-  const syncError = use$(() => community?.status$.pipe(
-    map(({ error }) => error),
-    distinctUntilChanged(),
-    settleEmpty((error) => !error),
-  ), [community]);
-  const relays = use$(() => community?.relays$.pipe(settleRelayTargets), [community]);
-  const activity = use$(() => syncActivity$(client, id), [client, id]);
-  if (!community) return null;
-
-  const publicCount = channels?.filter((channel) => !channel.private && !channel.deleted).length ?? 0;
-  const privateChannels = new Map(
-    community.material.channels.map(({ id, name }) => [id, { name, accessible: true }]),
-  );
-  for (const channel of channels ?? []) {
-    if (channel.private && !channel.deleted) privateChannels.set(channel.channel_id, channel);
-    if (channel.deleted) privateChannels.delete(channel.channel_id);
-  }
-
-  const hasEvents = !!activity?.events.length;
-  const hasIssues = !!syncError || !!activity?.issues.length;
-  const hasRelays = !!relays?.length;
-  const hasChannels = privateChannels.size > 0;
-
-  return (
-    <section className="rounded-box border border-base-300 bg-base-100">
-      <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <h2 className="text-lg font-semibold wrap-anywhere">{metadata?.name ?? community.material.name}</h2>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          {publicCount > 0 && <span className="text-base-content/70">{publicCount} public {publicCount === 1 ? "channel" : "channels"}</span>}
-          {status && <>
-            <span className="text-base-content/70">Epoch {status.epoch}</span>
-            <Status status={status} />
-          </>}
-        </div>
-      </header>
-      <ConcordDataCoverage community={community} historyEnabled={activeConcordAutomation.historySync === "background"} />
-
-      {(hasChannels || hasRelays || hasEvents || hasIssues) && <div className="grid items-start gap-5 border-t border-base-300 p-4 lg:grid-cols-2">
-        {hasChannels && <section className="min-w-0 space-y-2 lg:col-start-1 lg:only:col-span-2">
-          <h3 className="flex items-center gap-2 font-semibold"><Lock size={18} /> Private channels</h3>
-          <p className="text-base-content/70">Current-key readiness only; older private messages may still be loading.</p>
-          <ul className="divide-y divide-base-300">
-            {[...privateChannels].map(([channelId, channel]) => {
-              const sync = privateStatus?.get(channelId);
-              return (
-                <li key={channelId} className="py-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="min-w-0 wrap-anywhere">{channel.name}</span>
-                    <span className="flex flex-wrap items-center gap-2">
-                      {sync && <span className="text-base-content/70">Epoch {sync.epoch}</span>}
-                      {sync ? <Status status={sync} /> : <span className="badge badge-ghost h-auto py-1 text-base">
-                        {channel.accessible ? "Waiting to sync" : "No access"}
-                      </span>}
-                    </span>
-                  </div>
-                  {sync?.error && <p className="text-error wrap-anywhere">{sync.error}</p>}
-                </li>
-              );
-            })}
-          </ul>
-        </section>}
-
-        {hasRelays && <section className="min-w-0 space-y-2 lg:col-start-2 lg:only:col-span-2 lg:only:col-start-1">
-          <h3 className="flex items-center gap-2 font-semibold"><Radio size={18} /> Relays</h3>
-          <Relays urls={relays} />
-        </section>}
-
-        {hasEvents && <section className="min-w-0 space-y-2 lg:col-start-1 lg:only:col-span-2">
-          <h3 className="flex items-center gap-2 font-semibold"><Activity size={18} /> Recent local activity</h3>
-          <ul className="max-h-52 space-y-1 overflow-y-auto">
-            {activity.events.map(({ id, kind, observedAt, source }) => (
-              <li key={`${source}:${id}:${observedAt}`} className="flex flex-wrap justify-between gap-x-2 rounded bg-base-200 px-3 py-2">
-                <span className="min-w-0 wrap-anywhere">{privateChannels.get(source)?.name ?? source} · Kind {kind}</span>
-                <span className="font-mono" title={id}>{id.slice(0, 10)}</span>
-                <time dateTime={new Date(observedAt).toISOString()}>{new Date(observedAt).toLocaleTimeString()}</time>
-              </li>
+    <section className="min-w-0">
+      <ul className="divide-y divide-base-300">
+        {urls.map((url) => {
+          const normalized = safeNormalize(url);
+          const connected = statuses?.[normalized]?.connected ?? statuses?.[url]?.connected ?? false;
+          const StatusIcon = connected ? CircleCheck : CircleMinus;
+          const label = connected ? "Connected" : "Disconnected";
+          const relayMethods = methods?.get(normalized);
+          return <li key={url} className="min-w-0 space-y-1 px-4 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="flex min-w-0 items-center gap-2">
+                <RelayInfo url={url} identityOnly />
+                <span className={`shrink-0 ${connected ? "text-success" : "text-base-content/60"}`} title={label}>
+                  <StatusIcon size={16} aria-hidden="true" />
+                  <span className="sr-only">{label}</span>
+                </span>
+              </span>
+              {methods && <SyncMethod methods={relayMethods} />}
+            </div>
+            {relayMethods?.fallbackReasons.map((reason) => (
+              <p key={reason} className="text-sm text-warning wrap-anywhere">Negentropy failed: {reason}</p>
             ))}
-          </ul>
-        </section>}
-
-        {hasIssues && <section className="min-w-0 space-y-2 lg:col-start-2 lg:only:col-span-2 lg:only:col-start-1">
-          <h3 className="font-semibold">Issues</h3>
-          {syncError && <p className="text-error wrap-anywhere">{syncError}</p>}
-          {!!activity?.issues.length && <Issues issues={activity.issues} />}
-        </section>}
-      </div>}
+          </li>;
+        })}
+      </ul>
     </section>
   );
 }
 
-function DirectInviteSync() {
+function SettledRelays({ urls$, coverage$ }: {
+  urls$: Observable<string[]> | undefined;
+  /** Finite read coverage, when these relays serve community data. */
+  coverage$?: Observable<ReadonlyMap<string, ConcordPlaneSyncCoverage>>;
+}) {
+  const urls = use$(() => urls$?.pipe(settleRelayTargets), [urls$]);
+  const methods = use$(() => coverage$?.pipe(
+    throttleTime(250, asyncScheduler, { leading: true, trailing: true }),
+    map((coverage) => summarizeRelaySyncMethods(coverage, safeNormalize)),
+  ), [coverage$]);
+  return urls?.length
+    ? <Relays urls={urls} methods={coverage$ ? methods ?? new Map() : undefined} />
+    : <p className="px-4 py-3 text-base-content/70">No relays.</p>;
+}
+
+type PrivateChannel = { name: string; accessible: boolean };
+
+const SOURCE_LABELS: Record<string, string> = {
+  Control: "Community settings", Membership: "Member list", rekey: "Key rotation",
+  dissolved: "Dissolution notice", "channel-access": "Channel access", "channel-bootstrap": "Channel setup",
+};
+
+function CommunityActivity({ id, channelNames }: { id: string; channelNames: ReadonlyMap<string, string> }) {
+  const client = useConcord();
+  const activity = use$(() => syncActivity$(client, id), [client, id]);
+  if (!activity?.events.length) return <p className="px-4 py-3 text-base-content/70">No recent activity.</p>;
+  return (
+    <section className="min-w-0">
+      <ul className="divide-y divide-base-300">
+        {activity.events.map(({ id, kind, observedAt, source }) => (
+          <li key={`${source}:${id}:${observedAt}`} className="flex flex-wrap justify-between gap-x-3 px-4 py-2">
+            <span className="min-w-0 wrap-anywhere">
+              {channelNames.has(source) ? `#${channelNames.get(source)}` : SOURCE_LABELS[source] ?? "Other data"}
+              <span className="text-base-content/70"> · {rumorKindLabel(kind)}</span>
+            </span>
+            <time className="tabular-nums" dateTime={new Date(observedAt).toISOString()}>{new Date(observedAt).toLocaleTimeString()}</time>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function PrivateChannels({ channels, statuses }: {
+  channels: Map<string, PrivateChannel>;
+  statuses: ReadonlyMap<string, ConcordPrivateChannelStatus> | undefined;
+}) {
+  if (!channels.size) return null;
+  return (
+    <section className="min-w-0">
+      <ul className="divide-y divide-base-300">
+        {[...channels].map(([channelId, channel]) => {
+          const sync = statuses?.get(channelId);
+          return (
+            <li key={channelId} className="px-4 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 wrap-anywhere">{channel.name}</span>
+                <span className="flex items-center gap-2">
+                  {sync && <span className="text-sm text-base-content/70 tabular-nums">Epoch {sync.epoch}</span>}
+                  {sync ? <Status status={sync} /> : <span className="badge badge-ghost badge-sm">
+                    {channel.accessible ? "Waiting" : "No access"}
+                  </span>}
+                </span>
+              </div>
+              {sync?.error && <p role="alert" className="text-sm text-error wrap-anywhere">{sync.error}</p>}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function privateChannelsOf(community: ConcordCommunity, views: ReturnType<typeof useChannelViews>) {
+  const channels = new Map<string, PrivateChannel>(
+    community.material.channels.map(({ id, name }) => [id, { name, accessible: true }]),
+  );
+  for (const channel of views ?? []) {
+    if (channel.private && !channel.deleted) channels.set(channel.channel_id, channel);
+    if (channel.deleted) channels.delete(channel.channel_id);
+  }
+  return channels;
+}
+
+function useChannelViews(community: ConcordCommunity | undefined) {
+  return use$(() => community?.channelViews$.pipe(
+    settleEmpty((views) => !views.some((channel) => channel.private && !channel.deleted)),
+  ), [community]);
+}
+
+function useThrottledCoverage(community: ConcordCommunity | undefined) {
+  return use$(() => community?.syncCoverage$.pipe(
+    throttleTime(250, asyncScheduler, { leading: true, trailing: true }),
+  ), [community]);
+}
+
+/** Page heading shared by every synchronization page. */
+function PageHeader({ title, children }: { title: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b border-base-300 px-4 py-3">
+      <h2 className="min-w-0 text-xl font-semibold wrap-anywhere">{title}</h2>
+      {children && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-base-content/70">{children}</div>}
+    </div>
+  );
+}
+
+function CommunityPage({ id }: { id: string }) {
+  const community = useCommunity(id);
+  const metadata = use$(community?.metadata$);
+  const views = useChannelViews(community);
+  const status = use$(community?.status$);
+  const privateStatus = use$(community?.privateChannelStatus$);
+  const material = community?.material;
+  const labels = useMemo(
+    () => material ? planeLabels(material, views ?? []) : new Map<string, PlaneLabel>(),
+    [material, views],
+  );
+  const channelNames = useMemo(() => {
+    const names = new Map<string, string>(material?.channels.map(({ id, name }) => [id, name]));
+    for (const channel of views ?? []) names.set(channel.channel_id, channel.name);
+    return names;
+  }, [material, views]);
+  if (!community) return <p className="px-4 py-3 text-base-content/70">This community is no longer synchronized.</p>;
+  const historyEnabled = activeConcordAutomation.historySync === "background";
+
+  const publicCount = views?.filter((channel) => !channel.private && !channel.deleted).length ?? 0;
+  const privateChannels = privateChannelsOf(community, views);
+  const privateLive = [...privateChannels.keys()].filter((channelId) => privateStatus?.get(channelId)?.phase === "live").length;
+  const privateFailed = [...privateChannels.keys()].filter((channelId) => {
+    const sync = privateStatus?.get(channelId);
+    return !!sync && (!!sync.error || sync.phase === "error");
+  }).length;
+
+  return (
+    <div>
+      <PageHeader title={metadata?.name ?? community.material.name}>
+        {publicCount > 0 && <span className="tabular-nums">{publicCount} public {publicCount === 1 ? "channel" : "channels"}</span>}
+        {privateChannels.size > 0 && <span className="tabular-nums">{privateLive}/{privateChannels.size} private live</span>}
+        {privateFailed > 0 && <span className="badge badge-soft badge-error">{privateFailed} private failed</span>}
+        {status && <>
+          <span className="tabular-nums">Epoch {status.epoch}</span>
+          <Status status={status} />
+        </>}
+      </PageHeader>
+      {status?.error && <p role="alert" className="border-b border-base-300 bg-error/10 px-4 py-2 text-error wrap-anywhere">{status.error}</p>}
+      <Tabs key={id} tabs={[
+        { id: "current", label: <><Database size={16} /> Current</>, render: () => <ConcordDataCoverage community={community} lane="current" historyEnabled={historyEnabled} labels={labels} /> },
+        { id: "history", label: <><History size={16} /> History</>, render: () => <ConcordDataCoverage community={community} lane="history" historyEnabled={historyEnabled} labels={labels} /> },
+        ...privateChannels.size ? [{ id: "private", label: <><Lock size={16} /> Private channels</>, render: () => <PrivateChannels channels={privateChannels} statuses={privateStatus} /> }] : [],
+        { id: "relays", label: <><Radio size={16} /> Relays</>, render: () => <SettledRelays urls$={community.relays$} coverage$={community.syncCoverage$} /> },
+        { id: "activity", label: <><Activity size={16} /> Recent activity</>, render: () => <CommunityActivity id={id} channelNames={channelNames} /> },
+      ]} />
+    </div>
+  );
+}
+
+function useDirectInviteStatus() {
   const client = useConcord();
   const phase = use$(client.phase$);
   const invites = use$(client.directInvites$);
   const receiver = client.giftWrapReceiver;
   const lifecycle = use$(receiver?.lifecycle$);
-  const relays = use$(() => receiver?.readRelays$.pipe(settleRelayTargets), [receiver]);
-  const activity = use$(() => syncActivity$(client, DIRECT_INVITE_ACTIVITY), [client]);
-  const count = invites?.invites.length ?? 0;
   const watching = lifecycle === "running";
   const label = watching ? "Listening"
-    : !activeConcordAutomation.watchDirectInvites ? "Background sync off"
+    : !activeConcordAutomation.watchDirectInvites ? "Off"
     : phase === "starting" ? "Starting" : "Stopped";
+  return { receiver, count: invites?.invites.length ?? 0, watching, label };
+}
 
+function DirectInvitesPage() {
+  const { receiver, count, watching, label } = useDirectInviteStatus();
   return (
-    <section className="rounded-box border border-base-300 bg-base-100">
-      <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <h2 className="flex items-center gap-2 text-lg font-semibold"><Inbox size={18} /> Direct invite receiver</h2>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          {count > 0 && <span className="text-base-content/70">{count} {count === 1 ? "invite" : "invites"}</span>}
-          <span className={`badge badge-soft h-auto py-1 text-base ${watching ? "badge-success" : "badge-ghost"}`}>{label}</span>
-        </div>
-      </header>
-      {(!!relays?.length || !!activity?.issues.length) && <div className="grid gap-5 border-t border-base-300 p-4 lg:grid-cols-2">
-        {!!relays?.length && <section className="min-w-0 space-y-2">
-          <h3 className="flex items-center gap-2 font-semibold"><Radio size={18} /> Relays</h3>
-          <Relays urls={relays} />
-        </section>}
-        {!!activity?.issues.length && <section className="min-w-0 space-y-2">
-          <h3 className="font-semibold">Issues</h3>
-          <Issues issues={activity.issues} />
-        </section>}
-      </div>}
-    </section>
+    <div>
+      <PageHeader title="Direct invites">
+        {count > 0 && <span className="tabular-nums">{count} {count === 1 ? "invite" : "invites"}</span>}
+        <span className={`badge badge-soft ${watching ? "badge-success" : "badge-ghost"}`}>{label}</span>
+      </PageHeader>
+      <Tabs tabs={[{ id: "relays", label: <><Radio size={16} /> Relays</>, render: () => <SettledRelays urls$={receiver?.readRelays$} /> }]} />
+    </div>
   );
 }
 
-export function SynchronizationView({ mobileNav }: { mobileNav: ReactNode }) {
+function OverviewPage({ ids }: { ids: readonly string[] }) {
   const client = useConcord();
   const status = use$(client.status$);
   const list = use$(() => client.memberships$.pipe(map(({ knowledge, locked, pending }) => ({ knowledge, locked, pending }))), [client]);
   const dirty = use$(client.communityListDirty$);
-  const activity = use$(() => syncActivity$(client), [client]);
-  const ids = use$(() => client.communities$.pipe(
-    map((states) => states.map(({ material }) => material.community_id)),
-    distinctUntilChanged((a, b) => a.length === b.length && a.every((id, index) => id === b[index])),
-  ), [client]);
   const listStatus = list?.locked ? "Decryption pending"
     : list?.knowledge === "complete" || list?.knowledge === "confirmed-empty" ? "Checked"
     : list?.knowledge === "partial" ? "Partially restored"
-    : status?.phase === "ready" ? "Relay copy unconfirmed" : "Looking up encrypted list";
-
-  const communityCount = ids?.length ?? 0;
+    : status?.phase === "ready" ? "Relay copy unconfirmed" : "Looking up";
+  const communityCount = ids.length;
   const liveCount = status?.live ?? 0;
   const lookingUpList = !list?.locked && (!list || list.knowledge === "unknown") && status?.phase !== "ready";
+  const pending = !!dirty || !!list?.pending;
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col bg-base-200">
-      <header className="flex shrink-0 items-center gap-3 border-b border-base-300 bg-base-100 px-4 py-3">
-        {mobileNav}
-        <h1 className="text-xl font-semibold">Synchronization</h1>
-      </header>
-      <div className="flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-6xl flex-col gap-4 p-4 md:p-6">
-          <section className="rounded-box border border-base-300 bg-base-100 p-4">
-            <h2 className="text-lg font-semibold">Community list</h2>
-            <div role="status" className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-              <span className="flex items-center gap-2">
-                {lookingUpList && <Loader2 size={18} className="text-info motion-safe:animate-spin" aria-hidden="true" />}
-                {listStatus}
-              </span>
-              {(dirty || list?.pending) && <span className="badge badge-warning badge-soft h-auto py-1 text-base">Changes pending</span>}
-            </div>
-            {communityCount > 0 && <div className="mt-3 max-w-md">
-              <label className="font-medium" htmlFor="community-sync-progress">
-                {liveCount} of {communityCount} communities ready for live sync
-              </label>
-              <progress id="community-sync-progress" className="progress progress-primary mt-2 block w-full" value={liveCount} max={communityCount} />
-            </div>}
-            {!!activity?.issues.length && <div className="mt-3"><Issues issues={activity.issues} /></div>}
-          </section>
-          {ids?.map((id) => <CommunitySync key={id} id={id} />)}
-          <DirectInviteSync />
+    <div>
+      <PageHeader title="Overview" />
+      <section className="space-y-3 border-b border-base-300 px-4 py-3">
+        <div role="status" className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <h3 className="font-semibold">Community list</h3>
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="flex items-center gap-1.5 text-base-content/70">
+              {lookingUpList && <Loader2 size={14} className="text-info motion-safe:animate-spin" aria-hidden="true" />}
+              {listStatus}
+            </span>
+            {pending && <span className="badge badge-warning badge-soft badge-sm">Changes pending</span>}
+            <CommunityListSyncStatus pending={pending} />
+          </span>
         </div>
+        {communityCount > 0 && <div className="flex items-center gap-3">
+          <progress
+            className="progress progress-primary w-full"
+            value={liveCount}
+            max={communityCount}
+            aria-label="Communities ready for live sync"
+          />
+          <span className="shrink-0 text-base-content/70 tabular-nums">{liveCount}/{communityCount} live</span>
+        </div>}
+      </section>
+    </div>
+  );
+}
+
+const navItemClass = (active: boolean) =>
+  `btn btn-ghost h-auto min-h-10 w-full flex-col items-stretch gap-1 py-2 text-left font-medium max-md:w-auto max-md:shrink-0 ${active ? "btn-active" : ""}`;
+
+function NavItem({ active, onClick, icon, label, children }: {
+  active: boolean;
+  onClick: () => void;
+  icon?: ReactNode;
+  label: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <button type="button" className={navItemClass(active)} aria-current={active ? "page" : undefined} onClick={onClick}>
+      <span className="flex min-w-0 items-center gap-2.5">
+        {icon}
+        <span className="min-w-0 truncate">{label}</span>
+      </span>
+      {children}
+    </button>
+  );
+}
+
+/** Community name with its live status and finite read progress underneath. */
+function CommunityNavItem({ id, active, onClick }: { id: string; active: boolean; onClick: () => void }) {
+  const community = useCommunity(id);
+  const metadata = use$(community?.metadata$);
+  const status = use$(community?.status$);
+  const coverage = useThrottledCoverage(community);
+  const current = summarizeSyncCoverage(coverage ?? new Map(), "current");
+  const history = summarizeSyncCoverage(coverage ?? new Map(), "history");
+  const total = current.total + history.total;
+  const settled = total - current.syncing - history.syncing;
+  const failed = current.error + history.error;
+  const name = metadata?.name ?? community?.material.name ?? "Community";
+  return (
+    <NavItem active={active} onClick={onClick} label={name}>
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm font-normal">
+        {status && <Status status={status} />}
+        {total > 0 && <span className="text-base-content/70 tabular-nums">{settled}/{total} reads</span>}
+        {failed > 0 && <span className="text-warning tabular-nums">{failed} failed</span>}
+      </span>
+      {total > 0 && settled < total && <progress
+        className="progress progress-info h-1 w-full"
+        value={settled}
+        max={total}
+        aria-label={`${name} read progress`}
+      />}
+    </NavItem>
+  );
+}
+
+function DirectInvitesNavItem({ active, onClick }: { active: boolean; onClick: () => void }) {
+  const { count, watching, label } = useDirectInviteStatus();
+  return (
+    <NavItem active={active} onClick={onClick} icon={<Inbox size={18} />} label="Direct invites">
+      <span className="flex items-center gap-2 text-sm font-normal">
+        <span className={`badge badge-soft badge-sm ${watching ? "badge-success" : "badge-ghost"}`}>{label}</span>
+        {count > 0 && <span className="text-base-content/70 tabular-nums">{count} {count === 1 ? "invite" : "invites"}</span>}
+      </span>
+    </NavItem>
+  );
+}
+
+const SYNC_OVERVIEW = "overview";
+const SYNC_DIRECT_INVITES = "invites";
+
+export function SynchronizationView({ page, mobileNav, onSelectPage }: {
+  page: string;
+  mobileNav: ReactNode;
+  onSelectPage: (page: string) => void;
+}) {
+  const client = useConcord();
+  const ids = use$(() => client.communities$.pipe(
+    map((states) => states.map(({ material }) => material.community_id)),
+    distinctUntilChanged((a, b) => a.length === b.length && a.every((id, index) => id === b[index])),
+  ), [client]) ?? [];
+  const selected = page === SYNC_DIRECT_INVITES || ids.includes(page) ? page : SYNC_OVERVIEW;
+
+  return (
+    <div className="flex min-w-0 flex-1 bg-base-100 max-md:flex-col">
+      <nav className="flex w-64 shrink-0 flex-col gap-0.5 overflow-y-auto bg-base-200 p-3 max-md:safe-topnav max-md:w-full max-md:flex-row max-md:items-center max-md:gap-1 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:border-b max-md:border-base-300">
+        {mobileNav}
+        <div className="px-2 pt-1.5 pb-3 text-[11px] font-bold uppercase tracking-wide text-base-content/60 max-md:hidden">
+          Synchronization
+        </div>
+        <NavItem active={selected === SYNC_OVERVIEW} onClick={() => onSelectPage(SYNC_OVERVIEW)} icon={<Gauge size={18} />} label="Overview" />
+        <DirectInvitesNavItem active={selected === SYNC_DIRECT_INVITES} onClick={() => onSelectPage(SYNC_DIRECT_INVITES)} />
+        {ids.length > 0 && <div className="px-2 pt-4 pb-1 text-[11px] font-bold uppercase tracking-wide text-base-content/50 max-md:hidden">
+          Communities
+        </div>}
+        {ids.map((id) => (
+          <CommunityNavItem key={id} id={id} active={selected === id} onClick={() => onSelectPage(id)} />
+        ))}
+      </nav>
+      <div className="relative min-w-0 flex-1 overflow-y-auto">
+        {selected === SYNC_OVERVIEW ? <OverviewPage ids={ids} />
+          : selected === SYNC_DIRECT_INVITES ? <DirectInvitesPage />
+          : <CommunityPage key={selected} id={selected} />}
       </div>
-    </main>
+    </div>
   );
 }

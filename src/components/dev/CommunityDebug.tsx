@@ -1,6 +1,7 @@
 /**
  * Community Debug — a developer-mode page in community settings showing one
- * community's technical state in horizontal tabs: sync status, the full control
+ * community's technical state in horizontal tabs: sync status and which revision
+ * of each versioned protocol feature it runs, the full control
  * plane (per-epoch addresses and coverage, verification, folded state, edition
  * chains), the root generations this device holds, an on-demand per-relay audit
  * of every held epoch's planes and the CORD-06 rotations between them, current
@@ -11,11 +12,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { use$ } from "applesauce-react/hooks";
 import type { CommunityState, JoinMaterial, Rumor } from "@applesauce/concord";
-import { CONTROL_KIND, verifyOwner } from "@applesauce/concord/helpers";
+import { verifyOwner } from "@applesauce/concord/helpers";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { pool } from "../../nostr";
 import { useConcord } from "../../hooks/use-concord";
 import { useCommunity } from "../../hooks/use-community";
+import { observePlaneRumors } from "../../services/concord-envelopes";
 import { UserLabel } from "../User";
 import {
   AUDIT_PLANES,
@@ -47,6 +49,10 @@ import {
   verificationSnapshot,
   type DiagnosticLogEntry as LogEntry,
 } from "../../helpers/community-debug-report";
+import { communityFeatures, type FeatureTone } from "../../helpers/community-features";
+import {
+  operationRows, operationsSummary, type OperationState, type OperationStatusInput, type OperationSubject,
+} from "../../helpers/operation-status";
 import { CopyButton, DebugSection as Card, DebugTabs, Hex, JsonBlock, KV, UserList } from "./debug-ui";
 import { ControlPlaneInspector } from "./ControlPlaneDebugger";
 import { MembershipDebug } from "./MembershipDebug";
@@ -136,6 +142,57 @@ function StatusCard({ cid }: { cid: string }) {
           {memberships?.pending && <span className="badge badge-warning ml-2">save pending</span>}
           {memberships?.locked && <span className="badge badge-warning ml-2">fragment locked</span>}
         </KV>
+      </div>
+    </Card>
+  );
+}
+
+// ---- protocol features -----------------------------------------------------
+
+/** Only revisions that differ from the latest get a badge; current ones read as plain text. */
+const TONE_BADGE: Partial<Record<FeatureTone, string>> = {
+  legacy: "badge-warning",
+  warning: "badge-error",
+};
+
+function FeaturesCard({ cid }: { cid: string }) {
+  const community = useCommunity(cid);
+  const state = use$(() => community?.state$, [community]) as CommunityState | undefined;
+  // Timeouts and pauses lapse on their own; re-read the clock every 30 s.
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  if (!community) return null;
+  const features = communityFeatures(community.material, state, now);
+  const legacy = features.filter((f) => f.tone === "legacy").length;
+  return (
+    <Card
+      title="Protocol features"
+      copy={() => toClipboard(features)}
+      summary={state ? (legacy ? `${legacy} on a legacy revision` : "all on the current revision") : "waiting for the Control fold…"}
+    >
+      <div className="overflow-x-auto">
+        <table className="table text-base">
+          <thead>
+            <tr><th>Feature</th><th>Spec</th><th>In use</th><th>Details</th></tr>
+          </thead>
+          <tbody>
+            {features.map((f) => (
+              <tr key={f.id}>
+                <td className="font-semibold whitespace-nowrap">{f.feature}</td>
+                <td className="font-mono opacity-60 whitespace-nowrap">{f.spec}</td>
+                <td className="whitespace-nowrap">
+                  {TONE_BADGE[f.tone]
+                    ? <span className={`badge ${TONE_BADGE[f.tone]}`}>{f.mode}</span>
+                    : <span className={f.tone === "unavailable" ? "opacity-50" : ""}>{f.mode}</span>}
+                </td>
+                <td className="opacity-70">{f.details.join(" · ")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
     </Card>
   );
@@ -440,7 +497,7 @@ function RelayAuditCard({ material, relays, onResult }: { material: JoinMaterial
             ))}
             {tip && tip.rotations.length > 0 && (
               <p className="text-warning font-semibold">
-                Unadopted rotation to epoch {tip.epoch + 1} (see Diagnostics).
+                Unadopted rotation to epoch {tip.epoch + 1}.
               </p>
             )}
             {audits.some((a) => a.rotations.length > 1) && (
@@ -542,50 +599,125 @@ function ChannelsCard({ cid, material }: { cid: string; material: JoinMaterial }
 
 // ---- diagnostics -----------------------------------------------------------
 
-/** Capture rotation decisions and background failures for as long as the Debug page is open, whichever tab is shown. */
+/** Read current operation owners; never infer recovery from unrelated successes. */
 function useDiagnosticsLog(cid: string): LogEntry[] {
   const community = useCommunity(cid);
-  const [log, setLog] = useState<LogEntry[]>([]);
-  useEffect(() => {
-    if (!community) return;
-    const push = (e: LogEntry) => setLog((prev) => [e, ...prev].slice(0, 50));
-    const a = community.rotationDiagnostics$.subscribe((d) => push({ at: Date.now(), kind: "rotation", d }));
-    const b = community.diagnostics$.subscribe((d) => push({ at: Date.now(), kind: "background", d }));
-    return () => {
-      a.unsubscribe();
-      b.unsubscribe();
-    };
-  }, [community]);
-  return log;
+  const ingestion = use$(() => community?.ingestionStatus$, [community]);
+  const material = use$(() => community?.materialStatus$, [community]);
+  const cleanup = use$(() => community?.cleanupStatus$, [community]);
+  const expiration = use$(() => community?.expirationStatus$, [community]);
+  const pins = use$(() => community?.pinMaintenanceStatus$, [community]);
+  const banlist = use$(() => community?.banlistStatus$, [community]);
+  const invites = use$(() => community?.inviteRefreshStatus$, [community]);
+  const migration = use$(() => community?.relayMigrationStatus$, [community]);
+  return Object.entries({ ingestion, material, cleanup, expiration, pins, banlist, invites, migration })
+    .filter(([, status]) => status !== undefined)
+    .map(([owner, status]) => ({ owner, status }));
+}
+
+const OPERATION_BADGE: Partial<Record<OperationState, string>> = {
+  attention: "badge-warning",
+  failed: "badge-error",
+};
+
+function OperationStateLabel({ state, text }: { state: OperationState; text: string }) {
+  if (OPERATION_BADGE[state]) return <span className={`badge ${OPERATION_BADGE[state]}`}>{text}</span>;
+  if (state === "running") return <span className="inline-flex items-center gap-1.5"><span className="loading loading-spinner loading-xs" />{text}</span>;
+  return <span className={state === "unreported" ? "opacity-50" : state === "waiting" ? "opacity-80" : ""}>{text}</span>;
+}
+
+function OperationSubjectLabel({ subject, channels }: { subject: OperationSubject; channels: ReadonlyMap<string, string> }) {
+  switch (subject.kind) {
+    case "channel": {
+      const name = channels.get(subject.id);
+      return name ? <span className="font-semibold">#{name}</span> : <span>channel <Hex value={subject.id} /></span>;
+    }
+    case "member":
+      return <UserLabel pubkey={subject.id} />;
+    case "stream":
+      return <span>stream <Hex value={subject.id} /></span>;
+    case "link":
+      return <span>link signer <Hex value={subject.id} /></span>;
+    default:
+      return <span className="font-mono">{subject.id}</span>;
+  }
 }
 
 function DiagnosticsCard({ cid, log }: { cid: string; log: LogEntry[] }) {
+  const community = useCommunity(cid);
+  const views = use$(() => community?.channelViews$, [community]);
+  const [retrying, setRetrying] = useState(false);
+  const input = Object.fromEntries(log.map((e) => [e.owner, e.status])) as OperationStatusInput;
+  const rows = operationRows(cid, input);
+  const headline = operationsSummary(rows);
+  const channels = new Map((views ?? []).map((v) => [v.channel_id, v.name]));
+
+  async function retryCleanup() {
+    setRetrying(true);
+    try {
+      await community?.retryStorageCleanup();
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   return (
-    <Card title="Diagnostics" summary={`${log.length} since opened`} copy={() => toClipboard(diagnosticsSnapshot(cid, log))}>
-      {log.length === 0 ? (
-        <p className="opacity-60">Nothing yet.</p>
-      ) : (
-        <div className="flex flex-col gap-1">
-          {log.map((e, i) =>
-            e.kind === "rotation" ? (
-              <div key={i} className="flex flex-wrap items-center gap-2">
-                <span className="opacity-50 whitespace-nowrap">{new Date(e.at).toLocaleTimeString()}</span>
-                <span className={`badge ${e.d.status === "rejected" ? "badge-error" : "badge-warning"}`}>{e.d.status}</span>
-                <span>{e.d.reason}</span>
-                {e.d.attempt !== undefined && <span className="opacity-60">attempt {e.d.attempt}</span>}
-                {e.d.scopeId === cid ? <span className="opacity-60">root</span> : <span className="opacity-60 inline-flex items-center gap-1">channel <Hex value={e.d.scopeId} /></span>}
-                <Hex value={e.d.candidateId} />
+    <Card
+      title="Operation status"
+      summary={<OperationStateLabel state={headline.state} text={headline.text} />}
+      copy={() => toClipboard(diagnosticsSnapshot(cid, log))}
+    >
+      <p className="opacity-60 text-sm">
+        Background work this device does for the community. Each shows only what is wrong right now; nothing here is a history.
+      </p>
+      <div className="flex flex-col divide-y divide-base-300 border-y border-base-300">
+        {rows.map((r) => (
+          <div key={r.id} className="py-2.5 flex flex-col gap-1.5">
+            <div className="flex items-baseline gap-3 flex-wrap">
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold">{r.name}</div>
+                <div className="text-sm opacity-60">{r.purpose}</div>
               </div>
-            ) : (
-              <div key={i} className="flex flex-wrap items-center gap-2">
-                <span className="opacity-50 whitespace-nowrap">{new Date(e.at).toLocaleTimeString()}</span>
-                <span className="badge badge-ghost">{e.d.stage}</span>
-                <span className="break-all">{e.d.error instanceof Error ? e.d.error.message : String(e.d.error)}</span>
-              </div>
-            ),
-          )}
+              <OperationStateLabel state={r.state} text={r.summary} />
+              {r.retry === "storage-cleanup" && (
+                <button className="btn btn-xs" disabled={retrying} onClick={() => void retryCleanup()}>
+                  {retrying && <span className="loading loading-spinner loading-xs" />} Retry deletion
+                </button>
+              )}
+            </div>
+            {r.items.length > 0 && (
+              <ul className="flex flex-col gap-1 pl-3 border-l-2 border-base-300">
+                {r.items.map((item, i) => (
+                  <li key={`${item.ref ?? ""}:${i}`} className="text-sm flex flex-col gap-0.5">
+                    <span className="flex items-baseline gap-2 flex-wrap">
+                      {item.subject && <OperationSubjectLabel subject={item.subject} channels={channels} />}
+                      <OperationStateLabel state={item.state} text={item.label} />
+                    </span>
+                    {(item.error || item.ref) && (
+                      <details className="opacity-80">
+                        <summary className="cursor-pointer text-xs opacity-70">Details</summary>
+                        {item.error && <pre className="whitespace-pre-wrap break-all text-xs text-error">{item.error}</pre>}
+                        {item.ref && <div className="text-xs">ref <Hex value={item.ref} /></div>}
+                      </details>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        ))}
+      </div>
+      <details>
+        <summary className="cursor-pointer text-sm opacity-70">Raw status by owner</summary>
+        <div className="flex flex-col gap-1 mt-2">
+          {log.map((entry) => (
+            <div key={entry.owner}>
+              <span className="badge badge-ghost">{entry.owner}</span>
+              <pre className="whitespace-pre-wrap break-all text-xs">{toClipboard(entry.status)}</pre>
+            </div>
+          ))}
         </div>
-      )}
+      </details>
     </Card>
   );
 }
@@ -617,7 +749,7 @@ function useReportInputs(cid: string) {
     state: use$(() => community?.state$, [community]) as CommunityState | undefined,
     coverage: use$(() => community?.syncCoverage$, [community]),
     planeRelays: use$(() => community?.relays$, [community]),
-    rumors: (use$(() => community?.controlStore.timeline([{ kinds: [CONTROL_KIND] }]), [community]) as Rumor[] | undefined) ?? [],
+    rumors: (use$(() => observePlaneRumors(community, "control"), [community]) as Rumor[] | undefined) ?? [],
   };
 }
 
@@ -632,6 +764,7 @@ function buildReport(
 ): string {
   return debugReport(cid, {
     status: statusSnapshot(cid, material, r.status, r.memberships, relays),
+    protocol_features: communityFeatures(material, r.state, Math.floor(Date.now() / 1000)),
     generations: generationsSnapshot(material, keys),
     control_plane: r.state
       ? {
@@ -657,7 +790,11 @@ function buildReport(
     relay_audit: audit ? auditSnapshot(audit.audits, audit.relays, audit.checkedAt) : "not run (open Relay audit and press Check relays to include it)",
     membership: membershipSnapshot(r.members, r.banlist, r.grants, r.roles, r.state),
     private_channels: channelsSnapshot(r.views, material),
-    diagnostics: { note: "captured only while the Debug page is open", entries: diagnosticsSnapshot(cid, log) },
+    diagnostics: {
+      note: "current operation status, not diagnostic history",
+      summary: operationRows(cid, Object.fromEntries(log.map((e) => [e.owner, e.status])) as OperationStatusInput),
+      entries: diagnosticsSnapshot(cid, log),
+    },
     raw_material: material,
   });
 }
@@ -671,7 +808,7 @@ const TABS = [
   { id: "relays", label: "Relay audit" },
   { id: "members", label: "Membership" },
   { id: "channels", label: "Private channels" },
-  { id: "diagnostics", label: "Diagnostics" },
+  { id: "diagnostics", label: "Operation status" },
   { id: "raw", label: "Raw" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
@@ -691,7 +828,7 @@ export function CommunityDebugPage({ cid }: { cid: string }) {
   const [params, setParams] = useSearchParams();
   const tabParam = params.get("tab");
   const tab: TabId = TABS.some((t) => t.id === tabParam) ? (tabParam as TabId) : "status";
-  // Tabs mount on first visit and then stay mounted (hidden), so a relay audit or diagnostics log survives switching.
+  // Tabs mount on first visit and then stay mounted (hidden), so relay audits survive switching.
   const [visited, setVisited] = useState<ReadonlySet<TabId>>(() => new Set([tab]));
   if (!visited.has(tab)) setVisited(new Set([...visited, tab]));
   const selectTab = (id: TabId) =>
@@ -708,12 +845,12 @@ export function CommunityDebugPage({ cid }: { cid: string }) {
 
   if (!community || !material) return null;
   const relays = [...new Set([...relaysFor(material), ...(metadata?.relays ?? [])])];
-  const tabs = TABS.map((t) => (t.id === "diagnostics" && log.length > 0 ? { ...t, label: <>{t.label} <span className="badge badge-warning badge-xs">{log.length}</span></> } : t));
+  const tabs = TABS;
 
   const panel = (id: TabId) => {
     switch (id) {
       case "status":
-        return <StatusCard cid={cid} />;
+        return <><StatusCard cid={cid} /><FeaturesCard cid={cid} /></>;
       case "control":
         return <ControlPlaneInspector cid={cid} />;
       case "generations":
