@@ -68,7 +68,10 @@ function fixture() {
   const grants = new BehaviorSubject(new Map([["junior", ["channel-role"]], ["senior", ["senior-role"]]]));
   const channels = new BehaviorSubject([{ channel_id: "private", name: "Private", private: true, accessible: true }]);
   const dissolved = new BehaviorSubject(false);
+  const rolesV2 = new BehaviorSubject(false);
+  const view = new BehaviorSubject({ material: { control_pk: "control" } as { control_pk?: string }, state: { channels: [{}] } });
   const community = {
+    view$: view, rolesV2$: rolesV2, authoritative$: of(true), epoch$: of(3),
     material: { name: "Community", owner: "owner", relays: ["wss://example.com"] },
     metadata$: of({ name: "Community", description: "Read-only description", message_expiration: 3600 }),
     roles$: roles, grants$: grants, channelViews$: channels,
@@ -84,7 +87,7 @@ function fixture() {
       map(([bits, currentTargets]) => (bits & perm) !== 0n && currentTargets.has(member)),
     ),
   } as unknown as ConcordCommunity;
-  return { community, permissions, rank, targets, roles, grants, channels, dissolved };
+  return { community, permissions, rank, targets, roles, grants, channels, dissolved, rolesV2, view };
 }
 
 function invite(token: string, extra: Partial<ConcordInviteLink> = {}): ConcordInviteLink {
@@ -277,6 +280,44 @@ describe("community settings visibility", () => {
     for (const page of ["overview", "roles", "channels", "network", "advanced"]) {
       expect(render(page)).not.toMatch(/<input|<textarea|<select|Save changes|Dissolve community|>Unban<|>Remove<|>Rotate epoch<\/button>/);
     }
+  });
+});
+
+describe("community upgrades", () => {
+  const legacyControl = () => state.view.next({ material: {}, state: { channels: [{}] } });
+
+  it("shows no upgrades on an upgraded community", () => {
+    context.owner = true;
+    state.permissions.next(PERM.BAN);
+    state.rolesV2.next(true);
+    expect(render("advanced")).not.toContain("Upgrades");
+  });
+
+  it("offers Roles v2 only to the owner", () => {
+    expect(render("advanced")).not.toContain("Roles v2");
+    context.owner = true;
+    expect(render("advanced")).toContain("Roles v2");
+  });
+
+  it("offers the control split to Refounders on legacy material", () => {
+    legacyControl();
+    expect(render("advanced")).not.toContain("Staff-only control key");
+    state.permissions.next(PERM.BAN);
+    expect(render("advanced")).toContain("Staff-only control key");
+  });
+
+  it("hides upgrades in dissolved communities", () => {
+    context.owner = true;
+    state.permissions.next(PERM.BAN);
+    state.rolesV2.next(false);
+    legacyControl();
+    state.dissolved.next(true);
+    expect(render("advanced")).not.toContain("Upgrades");
+  });
+
+  it("shows the community ID on Advanced, not Overview", () => {
+    expect(render("advanced")).toContain(">community</div>");
+    expect(render("overview")).not.toContain("Community ID");
   });
 });
 

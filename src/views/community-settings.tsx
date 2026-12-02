@@ -24,17 +24,19 @@ import { CommunityNetworkPage } from "../components/CommunityNetwork";
 import { ChannelsPage } from "./channel-settings/ChannelsPage";
 import { MembersPage } from "./community-members";
 import { InvitesPage, useCanManageInvites } from "./community-invites";
+import { CommunityUpgrades } from "../components/CommunityUpgrades";
+import { useCommunityUpgrades } from "../hooks/use-community-upgrades";
 
 type PageId = "overview" | "roles" | "members" | "channels" | "invites" | "network" | "advanced" | "debug";
 
-const PAGES: { id: PageId; label: string; icon: ReactNode; devOnly?: boolean; invites?: boolean }[] = [
+const PAGES: { id: PageId; label: string; icon: ReactNode; devOnly?: boolean; invites?: boolean; upgrades?: boolean }[] = [
   { id: "overview", label: "Overview", icon: <Landmark size={18} /> },
   { id: "roles", label: "Roles", icon: <Shield size={18} /> },
   { id: "members", label: "Members", icon: <Users size={18} /> },
   { id: "channels", label: "Channels", icon: <Hash size={18} /> },
   { id: "invites", label: "Invites", icon: <Link2 size={18} />, invites: true },
   { id: "network", label: "Network", icon: <Network size={18} /> },
-  { id: "advanced", label: "Advanced", icon: <RefreshCw size={18} />, devOnly: true },
+  { id: "advanced", label: "Advanced", icon: <RefreshCw size={18} />, devOnly: true, upgrades: true },
   { id: "debug", label: "Debug", icon: <Bug size={18} />, devOnly: true },
 ];
 
@@ -92,12 +94,19 @@ export function CommunitySettingsView({
   const account = useActiveAccount();
   const community = useCommunity(cid);
   const metadata = use$(community?.metadata$);
-  // Advanced (Refounding etc.) and Debug are developer-only areas — hide them from
-  // the nav, and refuse to render them via a direct URL, unless dev mode is on.
+  // Advanced and Debug are developer-only areas — hide them from the nav, and
+  // refuse to render them via a direct URL, unless dev mode is on. Advanced also
+  // shows while an upgrade is available, and stays once shown so a finishing
+  // upgrade doesn't yank its result modal away.
   const devMode = useDevMode();
+  const upgrades = useCommunityUpgrades(cid);
+  const [upgradesSeen, setUpgradesSeen] = useState(false);
+  if (upgrades.length > 0 && !upgradesSeen) setUpgradesSeen(true);
   // Invites is for members who can mint links or still hold links of their own.
   const canManageInvites = useCanManageInvites(cid);
-  const visiblePages = PAGES.filter((p) => (devMode || !p.devOnly) && (canManageInvites || !p.invites));
+  const visiblePages = PAGES.filter(
+    (p) => (devMode || !p.devOnly || (p.upgrades && upgradesSeen)) && (canManageInvites || !p.invites),
+  );
   // Fall back to the overview page for an unknown/empty/hidden page value.
   const page: PageId = visiblePages.some((p) => p.id === pageParam) ? (pageParam as PageId) : "overview";
 
@@ -121,6 +130,7 @@ export function CommunitySettingsView({
           >
             {p.icon}
             <span>{p.label}</span>
+            {p.upgrades && upgrades.length > 0 && <span className="status status-primary ml-auto" aria-label="Upgrade available" />}
           </button>
         ))}
       </nav>
@@ -133,7 +143,7 @@ export function CommunitySettingsView({
           {page === "channels" && <ChannelsPage cid={cid} />}
           {page === "invites" && <InvitesPage cid={cid} />}
           {page === "network" && <CommunityNetworkPage cid={cid} />}
-          {page === "advanced" && <AdvancedPage cid={cid} />}
+          {page === "advanced" && <AdvancedPage cid={cid} devMode={devMode} />}
           {page === "debug" && <CommunityDebugPage cid={cid} />}
         </div>
       </div>
@@ -183,7 +193,6 @@ function OverviewPage({ cid, isOwner, onClose }: { cid: string; isOwner: boolean
   const metadata = use$(community?.metadata$);
   const dissolved = use$(community?.dissolved$) ?? false;
   const canManageMetadata = (use$(() => community?.can$(PERM.MANAGE_METADATA), [community]) ?? false) && !dissolved;
-  const devMode = useDevMode();
   const [name, setName] = useState(() => metadata?.name ?? community?.material.name ?? "");
   const [description, setDescription] = useState(() => metadata?.description ?? "");
   const [busy, setBusy] = useState(false);
@@ -247,12 +256,6 @@ function OverviewPage({ cid, isOwner, onClose }: { cid: string; isOwner: boolean
         <div><dt className="text-xs font-semibold uppercase opacity-70">Description</dt><dd className="whitespace-pre-wrap">{metadata?.description || "No description."}</dd></div>
       </dl>}
       {community && <MessageExpiration community={community} />}
-      {devMode && (
-        <div className="mt-6 mb-4">
-          <label className="label text-xs font-semibold uppercase opacity-70">Community ID</label>
-          <div className="rounded-box bg-base-200 border border-base-300 p-3 font-mono text-xs break-all opacity-70">{cid}</div>
-        </div>
-      )}
       <h3 className="text-sm uppercase tracking-wide opacity-70 font-semibold mt-6 mb-2">Danger zone</h3>
       <div className="flex flex-wrap gap-3">
         <button className="btn btn-error btn-outline gap-2" onClick={() => setLeaveOpen(true)}>
@@ -676,55 +679,50 @@ function RoleGrantButton({ cid, member, roleId, busy, onClick, children, classNa
 
 // ---- Advanced (testing/debug actions) ------------------------------------
 
-function AdvancedPage({ cid }: { cid: string }) {
+function AdvancedPage({ cid, devMode }: { cid: string; devMode: boolean }) {
   const community = useCommunity(cid);
   const members = use$(community?.members$) ?? NO_MEMBERS;
-  const metadata = use$(community?.metadata$);
   // Refounding requires ownership or BAN; the owner holds every bit, so asking
   // for BAN covers both.
   const dissolved = use$(community?.dissolved$) ?? false;
   const canRekey = (use$(() => community?.can$(PERM.BAN), [community]) ?? false) && !dissolved;
   const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
 
+  // A community-wide epoch rotation is a no-exclude Refounding (CORD-06).
   async function doRekey() {
-    if (!canRekey) return;
-    setBusy(true);
     try {
-      // A community-wide epoch rotation is a no-exclude Refounding (CORD-06):
-      // keep every current member, remove no one.
       await community?.admin.refound({ keep: [...members] });
       toastSuccess("Epoch rotated");
     } catch (e) {
       toastError(e, "Rekey failed");
-    } finally {
-      setBusy(false);
-      setConfirm(false);
     }
   }
 
   return (
     <>
-      <h2 className="text-2xl font-bold mb-1">Advanced</h2>
-      <p className="text-sm opacity-70 leading-relaxed mb-5">Testing and maintenance actions. These are safe but disruptive.</p>
+      <h2 className="text-2xl font-bold mb-5">Advanced</h2>
 
-      <h3 className="text-sm uppercase tracking-wide opacity-70 font-semibold mt-6 mb-2">Danger zone</h3>
-      <div className="mb-4">
-        <label className="label text-xs font-semibold uppercase opacity-70">Rotate epoch (Rekey)</label>
-        <p className="text-sm opacity-70 leading-relaxed mb-5">
-          Forces a community-wide epoch rotation (a no-exclude Refounding, CORD-06). Rolls
-          <code> community_root</code> forward, re-keys every channel and voice room, and
-          triggers a brief re-sync for other members. No one is removed — useful for
-          testing the rotation path.
-        </p>
-        {canRekey ? (
-          <button className="btn btn-error" disabled={busy} onClick={() => setConfirm(true)}>
-            {busy ? "Rotating…" : "Rotate epoch"}
-          </button>
-        ) : (
-          <p className="text-sm opacity-70 leading-relaxed mb-5">Requires ownership or the Ban Members permission.</p>
-        )}
+      <CommunityUpgrades cid={cid} />
+
+      <div className="mb-6">
+        <label className="label text-xs font-semibold uppercase opacity-70">Community ID</label>
+        <div className="rounded-box bg-base-200 border border-base-300 p-3 font-mono text-xs break-all select-all">{cid}</div>
       </div>
+
+      {devMode && canRekey && (
+        <>
+          <h3 className="text-sm uppercase tracking-wide opacity-70 font-semibold mb-2">Danger zone</h3>
+          <div className="flex items-center gap-4 rounded-box border border-base-300 p-4">
+            <div className="flex-1 min-w-0">
+              <div className="font-semibold">Rekey</div>
+              <div className="text-sm opacity-70">Rotates every key. No one is removed.</div>
+            </div>
+            <button className="btn btn-error" onClick={() => setConfirm(true)}>
+              Rotate epoch
+            </button>
+          </div>
+        </>
+      )}
 
       {confirm && canRekey && (
         <ConfirmModal
@@ -733,18 +731,7 @@ function AdvancedPage({ cid }: { cid: string }) {
           confirmLabel="Rotate epoch"
           onClose={() => setConfirm(false)}
           onConfirm={doRekey}
-          body={
-            <>
-              <p>
-                This rotates <strong>{metadata?.name ?? community?.material.name}</strong> to
-                the next epoch. Every channel key and voice room is re-keyed; other members
-                will see a brief re-sync as they follow the rotation forward.
-              </p>
-              <p className="text-sm opacity-70 leading-relaxed">
-                No members are removed. This cannot be quietly undone.
-              </p>
-            </>
-          }
+          body={<p>Members briefly re-sync to the new epoch.</p>}
         />
       )}
     </>
