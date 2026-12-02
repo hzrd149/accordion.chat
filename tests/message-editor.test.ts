@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
 import { nip19 } from "nostr-tools";
-import { docToText, findMentionQuery, insertMention, messageEditorExtensions, textToDoc } from "../src/helpers/message-editor";
+import { docToText, findMentionQuery, insertMention, insertChannelMention, messageEditorExtensions, textToDoc } from "../src/helpers/message-editor";
 
 const alice = "a".repeat(64);
 const bob = "b".repeat(64);
@@ -29,6 +29,8 @@ describe("message editor document", () => {
   it.each([
     "",
     "plain text",
+    `see <#${alice}> and nostr:${npubA}\n<#${bob}>!`,
+    "plain #general and malformed <#abc>",
     `hi nostr:${npubA} and nostr:${nprofileB}!`,
     `line one\n\nnostr:${npubA}\nlast :wave:`,
     `not a mention: https://example.com/nostr:${npubA} or bare ${npubA}`,
@@ -63,5 +65,24 @@ describe("message editor document", () => {
     const e = make("mail@ex");
     e.commands.setTextSelection(e.state.doc.content.size - 1);
     expect(findMentionQuery(e)).toBeNull();
+  });
+
+  it("inserts a channel chip after a profile chip without changing surrounding text", () => {
+    const e = make(`nostr:${npubA} see #gen suffix`);
+    e.commands.setTextSelection(11);
+    const query = findMentionQuery(e)!;
+    expect(query).toMatchObject({ kind: "channel", query: "gen" });
+    expect(insertChannelMention(e, query, bob)).toBe(true);
+    expect(docToText(e)).toBe(`nostr:${npubA} see <#${bob}>  suffix`);
+    const nodes: string[] = [];
+    e.state.doc.descendants((node) => { if (node.type.name === "channelMention") nodes.push(node.attrs.id); });
+    expect(nodes).toEqual([bob]);
+  });
+
+  it("ignores URL fragments and rejects malformed channel IDs", () => {
+    const e = make("https://example.com/#gen");
+    e.commands.setTextSelection(e.state.doc.content.size - 1);
+    expect(findMentionQuery(e)).toBeNull();
+    expect(insertChannelMention(e, { from: 1, to: 1 }, "../settings")).toBe(false);
   });
 });

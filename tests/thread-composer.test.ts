@@ -17,6 +17,7 @@ vi.mock("../src/hooks/use-channel-draft", () => ({
 }));
 vi.mock("../src/components/User", () => ({ UserName: () => null }));
 vi.mock("../src/components/EmojiPicker", () => ({ EmojiPicker: () => null }));
+vi.mock("../src/components/MessageEditor", () => ({ MessageEditor: () => null }));
 
 import { ThreadComposer } from "../src/views/channel/ThreadComposer";
 

@@ -20,6 +20,8 @@ import type { ConcordCommunity } from "@applesauce/concord";
 import type { MediaAttachment } from "@applesauce/concord/helpers";
 import { shortNpub } from "../helpers/util";
 import { UserAvatar, UserName } from "./User";
+import { CHANNEL_MENTION } from "../helpers/channel-mentions";
+import { ChannelMention } from "./ChannelMention";
 
 // Renders a chat message: applesauce-content parses the text into a NAST tree,
 // and any link whose URL matches a NIP-92 attachment is rendered as decrypted
@@ -422,8 +424,18 @@ export const MessageContent = memo(function MessageContent({
   // Parse against a minimal event template so applesauce's `emojis` transformer
   // can resolve `:shortcode:` against the message's NIP-30 emoji tags.
   const root = useMemo(
-    () => getParsedContent({ kind: 9, content: text, tags: emojiTags ?? [], created_at: 0 }),
-    [text, emojiTags],
+    () => {
+      const children: (Content | { type: "channelMention"; id: string })[] = [];
+      const parse = (content: string) => getParsedContent({ kind: 9, content, tags: emojiTags ?? [], created_at: 0 }).children;
+      let last = 0;
+      if (community) for (const match of text.matchAll(CHANNEL_MENTION)) {
+        children.push(...parse(text.slice(last, match.index)), { type: "channelMention", id: match[1] });
+        last = match.index + match[0].length;
+      }
+      children.push(...parse(text.slice(last)));
+      return { children };
+    },
+    [text, emojiTags, community],
   );
   const withUrl = useMemo(
     () => attachments.filter((a): a is UrlAttachment => Boolean(a.url)),
@@ -451,8 +463,10 @@ export const MessageContent = memo(function MessageContent({
   // coalesces consecutive runs of image/video media into a gallery grid.
   type Item = { media: UrlAttachment } | { node: React.ReactNode };
   const items: Item[] = [];
-  root.children.forEach((node: Content, i: number) => {
-    if (node.type === "link") {
+  root.children.forEach((node, i: number) => {
+    if (node.type === "channelMention") {
+      items.push({ node: <ChannelMention key={i} community={community} id={node.id} link /> });
+    } else if (node.type === "link") {
       const att = byUrl.get(node.href);
       if (att) {
         rendered.add(att.url);

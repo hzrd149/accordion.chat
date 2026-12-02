@@ -12,6 +12,7 @@ import { UndoRedo } from "@tiptap/extensions";
 import { nip19 } from "nostr-tools";
 import type { ConcordCommunity } from "@applesauce/concord";
 import { detectMention } from "../hooks/mentions";
+import { CHANNEL_MENTION, channelMentionText } from "./channel-mentions";
 
 export interface MentionAttrs {
   pubkey: string;
@@ -87,19 +88,40 @@ export const MentionNode = Node.create<MentionOptions>({
   },
 });
 
+export const ChannelMentionNode = Node.create<MentionOptions>({
+  name: "channelMention",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: false,
+  addOptions: () => ({ community: undefined }),
+  addAttributes: () => ({
+    id: { default: null, parseHTML: (el) => el.getAttribute("data-channel-id"), renderHTML: (a) => ({ "data-channel-id": a.id }) },
+  }),
+  parseHTML: () => [{ tag: 'span[data-type="channelMention"]' }],
+  renderHTML: ({ HTMLAttributes }) => ["span", mergeAttributes(HTMLAttributes, { "data-type": "channelMention" }), "#"],
+  renderText: ({ node }) => channelMentionText(node.attrs.id),
+  addPasteRules() {
+    return [nodePasteRule({ find: CHANNEL_MENTION, type: this.type, getAttributes: (match) => ({ id: match[1] }) })];
+  },
+});
+
 /** The editor's schema: plain paragraphs, line breaks, undo and mentions. */
-export function messageEditorExtensions(mention: Node<MentionOptions> = MentionNode): Extensions {
-  return [Document, Paragraph, Text, HardBreak, UndoRedo, mention];
+export function messageEditorExtensions(mention: Node<MentionOptions> = MentionNode, channel: Node<MentionOptions> = ChannelMentionNode): Extensions {
+  return [Document, Paragraph, Text, HardBreak, UndoRedo, mention, channel];
 }
 
 function lineContent(line: string): JSONContent[] | undefined {
   const parts: JSONContent[] = [];
   let last = 0;
-  for (const match of line.matchAll(STORED_MENTION)) {
-    const attrs = mentionAttrs(match[1]);
+  const matches = [
+    ...Array.from(line.matchAll(STORED_MENTION), (match) => ({ match, type: "nprofile", attrs: mentionAttrs(match[1]) })),
+    ...Array.from(line.matchAll(CHANNEL_MENTION), (match) => ({ match, type: "channelMention", attrs: { id: match[1] } })),
+  ].sort((a, b) => a.match.index - b.match.index);
+  for (const { match, type, attrs } of matches) {
     if (!attrs) continue;
     if (match.index > last) parts.push({ type: "text", text: line.slice(last, match.index) });
-    parts.push({ type: "nprofile", attrs });
+    parts.push({ type, attrs });
     last = match.index + match[0].length;
   }
   if (last < line.length) parts.push({ type: "text", text: line.slice(last) });
@@ -117,6 +139,7 @@ export function docToText(editor: Editor): string {
 }
 
 export interface MentionQuery {
+  kind?: "user" | "channel";
   query: string;
   /** Document range of the `@query` to replace. */
   from: number;
@@ -129,9 +152,19 @@ export function findMentionQuery(editor: Editor): MentionQuery | null {
   if (!empty) return null;
   // Leaf nodes (mentions, breaks) count as one character, matching their document size.
   const before = $from.parent.textBetween(0, $from.parentOffset, undefined, "￼");
+  const channel = /(?:^|\s)#([^\s<>#]*)$/.exec(before);
+  if (channel) return { kind: "channel", query: channel[1], from: $from.pos - channel[1].length - 1, to: $from.pos };
   const found = detectMention(before, before.length);
   if (!found) return null;
   return { query: found.query, from: $from.pos - (before.length - found.start), to: $from.pos };
+}
+
+export function insertChannelMention(editor: Editor, range: { from: number; to: number }, id: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(id)) return false;
+  return editor.chain().focus().insertContentAt(range, [
+    { type: "channelMention", attrs: { id } },
+    { type: "text", text: " " },
+  ]).run();
 }
 
 /** Replace an `@query` with a mention of `pubkey` and a trailing space. */

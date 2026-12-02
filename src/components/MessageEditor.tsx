@@ -1,11 +1,15 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor, type NodeViewProps } from "@tiptap/react";
 import type { ConcordCommunity } from "@applesauce/concord";
+import { use$ } from "applesauce-react/hooks";
+import { ChannelMention } from "./ChannelMention";
 import { UserName } from "./User";
 import { colorFor } from "../helpers/util";
 import { useCommunityUserSearch } from "../hooks/use-user-search";
 import {
   MentionNode,
+  ChannelMentionNode,
+  insertChannelMention,
   docToText,
   findMentionQuery,
   insertMention,
@@ -37,10 +41,22 @@ const ReactMention = MentionNode.extend({
   },
 });
 
+function ChannelChip({ node, extension }: NodeViewProps) {
+  const { community } = extension.options as MentionOptions;
+  return <NodeViewWrapper as="span" contentEditable={false}>
+    <ChannelMention community={community} id={node.attrs.id} />
+  </NodeViewWrapper>;
+}
+
+const ReactChannelMention = ChannelMentionNode.extend({
+  addNodeView() {
+    return ReactNodeViewRenderer(ChannelChip, { as: "span" });
+  },
+});
+
 /**
- * A plain-text message editor whose `nostr:npub…` mentions show as `@name`
- * chips. `value`/`onChange` carry the stored text, so drafts and sent messages
- * keep their NIP-19 links. Typing `@` suggests community members.
+ * Plain-text drafts with atomic profile and channel chips. Profile links stay
+ * NIP-19 links; channels serialize as <#id>. Typing @ or # opens local suggestions.
  */
 export function MessageEditor({
   ref,
@@ -75,18 +91,27 @@ export function MessageEditor({
   ariaLabel?: string;
 }) {
   const { search } = useCommunityUserSearch(community);
+  const channels = use$(community?.channelViews$);
   const [mention, setMention] = useState<MentionQuery | null>(null);
   const [active, setActive] = useState(0);
-  const results = useMemo(() => (mention ? search(mention.query) : []), [mention, search]);
+  const results = useMemo(() => {
+    if (!mention) return [];
+    if (mention.kind === "channel") return (channels ?? [])
+      .filter((c) => c.accessible && c.name.toLocaleLowerCase().includes(mention.query.toLocaleLowerCase()))
+      .slice(0, 20)
+      .map((c) => ({ value: c.channel_id, pubkey: c.channel_id, name: c.name,
+        picture: undefined, nickname: undefined, displayName: undefined }));
+    return search(mention.query).map((c) => ({ ...c, value: c.npub }));
+  }, [mention, search, channels]);
   const open = results.length > 0;
   const activeIndex = Math.min(active, results.length - 1);
 
   // The latest props and menu state for handlers the editor captured at creation.
   const emitted = useRef(value);
-  const latest = useRef({ onChange, onSubmit, onEscape, submitOnEnter, open, results, activeIndex, choose: (_npub: string) => {} });
+  const latest = useRef({ onChange, onSubmit, onEscape, submitOnEnter, open, results, activeIndex, choose: (_value: string) => {} });
 
   const editor = useEditor({
-    extensions: messageEditorExtensions(ReactMention.configure({ community })),
+    extensions: messageEditorExtensions(ReactMention.configure({ community }), ReactChannelMention.configure({ community })),
     content: textToDoc(value),
     editable: !disabled,
     autofocus: autoFocus ? "end" : false,
@@ -106,7 +131,7 @@ export function MessageEditor({
             return true;
           }
           if (event.key === "Enter" || event.key === "Tab") {
-            choose(results[activeIndex].npub);
+            choose(results[activeIndex].value);
             return true;
           }
           if (event.key === "Escape") {
@@ -136,9 +161,12 @@ export function MessageEditor({
     onBlur: () => setMention(null),
   }, [community]);
 
-  function choose(npub: string) {
+  function choose(value: string) {
     const query = editor && findMentionQuery(editor);
-    if (editor && query) insertMention(editor, query, npub);
+    if (editor && query) {
+      if (query.kind === "channel") insertChannelMention(editor, query, value);
+      else insertMention(editor, query, value);
+    }
     setMention(null);
   }
   latest.current = { onChange, onSubmit, onEscape, submitOnEnter, open, results, activeIndex, choose };
@@ -176,9 +204,9 @@ export function MessageEditor({
                 // Keep editor focus so the caret's @query is still there to replace.
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActive(i)}
-                onClick={() => choose(c.npub)}
+                onClick={() => choose(c.value)}
               >
-                {c.picture ? (
+                {mention?.kind === "channel" ? <span className="w-6 text-center shrink-0">#</span> : c.picture ? (
                   <img className="w-6 h-6 rounded-full shrink-0 object-cover" src={c.picture} alt="" />
                 ) : (
                   <span
