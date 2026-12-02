@@ -226,55 +226,33 @@ function classify(
   const nextIds = new Set(next.editions.map((r) => r.id));
 
   if (!prev.editions.length) {
-    return n
-      ? { status: "new", reason: `First appears in epoch ${to}.` }
-      : { status: "rejected", reason: `Only in epoch ${to}, and its fold selects no head${foldTrouble(next)}.` };
+    return n ? { status: "new", reason: "" } : { status: "rejected", reason: `ep ${to}: no head${foldTrouble(next)}` };
   }
   if (!p) {
-    if (n) {
-      return {
-        status: "republished",
-        reason: `Epoch ${from}'s fold selected no head${foldTrouble(prev)}, but epoch ${to} has v${nv} as its head.`,
-      };
-    }
-    return {
-      status: "unverified-before",
-      reason: `Epoch ${from}'s own fold selected no head for it${foldTrouble(prev)}, so a Refounder folding epoch ${from} had nothing to carry.`,
-    };
+    return n
+      ? { status: "republished", reason: `ep ${from}: no head${foldTrouble(prev)} · ep ${to}: v${nv}` }
+      : { status: "unverified-before", reason: `ep ${from}: no head${foldTrouble(prev)}` };
   }
   const headCarried = nextIds.has(p.rumor.id);
   const late = lateWrites.some((r) => r.id === p.rumor.id);
   if (headCarried) {
-    if (!n) {
-      return {
-        status: "rejected",
-        reason: `Epoch ${from}'s head v${pv} was carried into epoch ${to}, but epoch ${to}'s fold does not select it${foldTrouble(next)}.`,
-      };
-    }
-    if (n.rumor.id === p.rumor.id) return { status: "carried", reason: `Head v${pv} was carried verbatim.` };
-    if (nv >= pv) return { status: "advanced", reason: `Head v${pv} was carried, then edited in epoch ${to} to v${nv}.` };
-    return {
-      status: "stale",
-      reason: `Head v${pv} was carried, but epoch ${to} selects older v${nv}${foldTrouble(next)}.`,
-    };
+    if (!n) return { status: "rejected", reason: `v${pv} carried · ep ${to}: no head${foldTrouble(next)}` };
+    if (n.rumor.id === p.rumor.id) return { status: "carried", reason: "" };
+    if (nv >= pv) return { status: "advanced", reason: `v${pv} → v${nv}` };
+    return { status: "stale", reason: `v${pv} carried · ep ${to} selects v${nv}${foldTrouble(next)}` };
   }
   if ((p.removal || isDeletion(p.rumor)) && !next.editions.length) {
-    return { status: "retired", reason: `Deleted in epoch ${from} (v${pv}); the deletion was not carried, so the entity is absent in epoch ${to}.` };
+    return { status: "retired", reason: `deleted v${pv}` };
   }
   const why = late
-    ? `Its head v${pv} was published to epoch ${from} at ${time(p.rumor.created_at)}, after that epoch retired, so the compaction could never include it (a device was still writing to the old epoch).`
+    ? `late write v${pv} @ ${time(p.rumor.created_at)}`
     : carried.length
-    ? `The compaction carried ${carried.length} older edition(s) but not head v${pv}: the Refounder's fold chose an older head.`
-    : `The compaction did not carry head v${pv}: the Refounder's fold did not have it as a verified head, or the compaction was incomplete.`;
-  if (!next.editions.length) return { status: "missing", reason: `Absent from epoch ${to}. ${why}` };
-  if (n && nv >= pv) {
-    return { status: "republished", reason: `Head v${pv} was not compacted, but epoch ${to} independently holds v${nv}.` };
-  }
-  if (n) return { status: "stale", reason: `Epoch ${to} selects v${nv}, older than epoch ${from}'s v${pv}. ${why}` };
-  return {
-    status: "partial",
-    reason: `Epoch ${to} holds ${next.editions.length} edition(s) but its fold selects no head${foldTrouble(next)}. ${why}`,
-  };
+    ? `head v${pv} not compacted (${carried.length} older carried)`
+    : `head v${pv} not compacted`;
+  if (!next.editions.length) return { status: "missing", reason: why };
+  if (n && nv >= pv) return { status: "republished", reason: `head v${pv} not compacted · ep ${to}: v${nv}` };
+  if (n) return { status: "stale", reason: `${why} · ep ${to} selects v${nv}` };
+  return { status: "partial", reason: `${why} · ep ${to}: ${next.editions.length} ed., no head${foldTrouble(next)}` };
 }
 
 /** Compare every entity's head across one transition, `prev` → `next`. */

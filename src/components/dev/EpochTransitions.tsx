@@ -108,23 +108,23 @@ export function useEpochEvidence(community: ConcordCommunity | undefined, materi
 
 // ---- rendering ---------------------------------------------------------------
 
-const STATUS_STYLE: Record<EntityStatus, { cls: string; label: string; title: string }> = {
-  missing: { cls: "badge-error", label: "missing", title: "Had a head in the previous epoch and is absent from the next" },
-  rejected: { cls: "badge-error", label: "rejected", title: "Present in the next epoch, but its fold selects no head" },
-  stale: { cls: "badge-error", label: "stale", title: "The next epoch selects an older version than the previous one had" },
-  partial: { cls: "badge-error", label: "partial", title: "Some editions reached the next epoch, but not a usable head" },
-  "unverified-before": { cls: "badge-warning", label: "unverified before", title: "The previous epoch's own fold had no head, so there was nothing to carry" },
-  republished: { cls: "badge-info", label: "republished", title: "Not compacted, but the next epoch has an equal or newer head anyway" },
-  retired: { cls: "badge-ghost", label: "retired", title: "Deleted before the transition" },
-  advanced: { cls: "badge-success", label: "advanced", title: "Carried, then edited in the next epoch" },
-  carried: { cls: "badge-success", label: "carried", title: "Head carried verbatim" },
-  new: { cls: "badge-ghost", label: "new", title: "First appears in the next epoch" },
+const STATUS_STYLE: Record<EntityStatus, { cls: string; label: string }> = {
+  missing: { cls: "badge-error", label: "missing" },
+  rejected: { cls: "badge-error", label: "rejected" },
+  stale: { cls: "badge-error", label: "stale" },
+  partial: { cls: "badge-error", label: "partial" },
+  "unverified-before": { cls: "badge-warning", label: "unverified before" },
+  republished: { cls: "badge-info", label: "republished" },
+  retired: { cls: "badge-ghost", label: "retired" },
+  advanced: { cls: "badge-success", label: "advanced" },
+  carried: { cls: "badge-success", label: "carried" },
+  new: { cls: "badge-ghost", label: "new" },
 };
 
 function StatusBadge({ status, count }: { status: EntityStatus; count?: number }) {
   const s = STATUS_STYLE[status];
   return (
-    <span className={`badge badge-sm ${s.cls} whitespace-nowrap`} title={s.title}>
+    <span className={`badge badge-sm ${s.cls} whitespace-nowrap`}>
       {count !== undefined && <strong className="mr-1">{count}</strong>}
       {s.label}
     </span>
@@ -174,7 +174,7 @@ function EditionMatrix({ entity, from, to, retiredAt }: { entity: EntityAudit; f
               <td className="whitespace-nowrap">
                 {dateTime(r.created_at * 1000)}
                 {late.has(r.id) && (
-                  <span className="badge badge-xs badge-error ml-1" title={`Published after epoch ${from} retired${retiredAt ? ` (${dateTime(retiredAt * 1000)})` : ""}`}>
+                  <span className="badge badge-xs badge-error ml-1" title={retiredAt ? `retired ${dateTime(retiredAt * 1000)}` : undefined}>
                     late write
                   </span>
                 )}
@@ -213,7 +213,7 @@ function EntityRow({ entity, t, onShowEditions }: { entity: EntityAudit; t: Tran
           <button className="btn btn-ghost btn-xs ml-auto" onClick={() => onShowEditions(entity.eid)}>Editions</button>
         )}
       </div>
-      <p className={`pl-6 mt-1 ${entity.problem ? "" : "opacity-60"}`}>{entity.reason}</p>
+      {entity.reason && <p className={`pl-6 mt-1 font-mono ${entity.problem ? "" : "opacity-60"}`}>{entity.reason}</p>}
       {open && (
         <div className="pl-6 pt-2 flex flex-col gap-2">
           <EditionMatrix entity={entity} from={t.from} to={t.to} retiredAt={t.retiredAt} />
@@ -240,16 +240,16 @@ function TransitionCard({ t, refounder, onShowEditions }: { t: TransitionAudit; 
         </span>
       </div>
       <div className="flex flex-wrap gap-x-6 gap-y-1 opacity-80">
-        <span>retired {t.retiredAt ? dateTime(t.retiredAt * 1000) : "— (not recorded)"}</span>
+        <span>retired {t.retiredAt ? dateTime(t.retiredAt * 1000) : "—"}</span>
         {refounder && <span className="flex items-center gap-1">refounder <UserLabel pubkey={refounder} /></span>}
-        <span>{t.counts.prev} rumors in {t.from} · {t.counts.next} in {t.to} · {t.counts.carried} in both</span>
-        {t.counts.lateWrites > 0 && <span className="text-error">{t.counts.lateWrites} late write(s) to epoch {t.from}</span>}
+        <span>{t.counts.prev} / {t.counts.next} rumors · {t.counts.carried} shared</span>
+        {t.counts.lateWrites > 0 && <span className="text-error">{t.counts.lateWrites} late writes</span>}
       </div>
       {t.prevIncomplete && (
-        <p className="text-warning">Epoch {t.from}'s fold is incomplete: a Refounder in this state must abort, so this compaction was folded from partial evidence.</p>
+        <span className="badge badge-warning">ep {t.from} fold incomplete</span>
       )}
       {t.counts.prev === 0 && (
-        <p className="text-warning">No evidence held for epoch {t.from}: fetch from relays to compare it.</p>
+        <span className="badge badge-warning">no ep {t.from} evidence</span>
       )}
       <div className="flex flex-wrap items-center gap-2">
         {statuses.map((s) => <StatusBadge key={s} status={s} count={t.summary[s]} />)}
@@ -259,7 +259,7 @@ function TransitionCard({ t, refounder, onShowEditions }: { t: TransitionAudit; 
         </label>
       </div>
       {shown.length === 0
-        ? <p className="opacity-60">{problemsOnly ? "No problems in this transition." : "No entities."}</p>
+        ? <p className="opacity-60">{problemsOnly ? "No problems." : "No entities."}</p>
         : <div>{shown.map((e) => <EntityRow key={e.key} entity={e} t={t} onShowEditions={onShowEditions} />)}</div>}
     </div>
   );
@@ -310,10 +310,7 @@ export function EpochsPanel({
           })))}
       >
         <div className="flex flex-wrap items-center gap-2 mb-2">
-          <p className="opacity-70 flex-1 min-w-64">
-            Each epoch is folded on its own, as a fresh reader of that epoch's control address would. Local evidence is what this device
-            stored; fetch from relays to see what a new member would actually get.
-          </p>
+          <span className="flex-1" />
           <button className="btn btn-sm gap-1" disabled={fetching} onClick={fetchRelays}>
             <CloudDownload size={14} /> {fetching ? "Fetching…" : remote ? "Refetch from relays" : "Fetch from relays"}
           </button>
@@ -338,7 +335,7 @@ export function EpochsPanel({
                     <td className="whitespace-nowrap">
                       {e.epoch}
                       {e.epoch === material.root_epoch && <span className="badge badge-primary badge-sm ml-1">current</span>}
-                      {rows[i]?.gapBefore && <span className="badge badge-warning badge-sm ml-1" title="The epoch before this one is not held">gap</span>}
+                      {rows[i]?.gapBefore && <span className="badge badge-warning badge-sm ml-1" title="Previous epoch not held">gap</span>}
                     </td>
                     <td>{e.error ? <span className="text-error">{e.error}</span> : <Hex value={e.address} />}</td>
                     <td>{originCount(e, "local")}</td>
@@ -352,15 +349,14 @@ export function EpochsPanel({
         </div>
         {unmapped.length > 0 && (
           <p className="text-warning mt-2">
-            {unmapped.reduce((n, [, list]) => n + list.length, 0)} stored control rumor(s) sit at {unmapped.length} address(es) that match no
-            held epoch ({unmapped.map(([a]) => shortHex(a)).join(", ")}): their epoch's root is no longer in this device's material.
+            {unmapped.reduce((n, [, list]) => n + list.length, 0)} rumors at unmapped addresses: {unmapped.map(([a]) => shortHex(a)).join(", ")}
           </p>
         )}
       </Section>
 
       <Section title="Transitions" summary={transitions.length ? `${transitions.reduce((n, t) => n + t.problems, 0)} problems` : "none"}>
         {transitions.length === 0 ? (
-          <p className="opacity-60">Only one epoch is held, so there is no transition to audit.</p>
+          <p className="opacity-60">Single epoch held.</p>
         ) : (
           <div className="flex flex-col gap-4">
             {transitions.map((t) => (

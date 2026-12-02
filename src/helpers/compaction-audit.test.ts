@@ -40,7 +40,7 @@ describe("auditTransition", () => {
     expect(e.fresh.status).toBe("new");
     expect(e.general.status).toBe("missing");
     expect(e.general.problem).toBe(true);
-    expect(e.general.reason).toContain("did not carry head v1");
+    expect(e.general.reason).toBe("head v1 not compacted");
     expect(t.entities[0].eid).toBe("general");
     expect(t.problems).toBe(1);
     expect(t.counts).toEqual({ prev: 3, next: 4, carried: 2, lateWrites: 0 });
@@ -53,7 +53,7 @@ describe("auditTransition", () => {
     const e = byEid(t).general;
     expect(e.status).toBe("stale");
     expect(e.lateWrites.map((r) => r.id)).toEqual([late.id]);
-    expect(e.reason).toContain("after that epoch retired");
+    expect(e.reason).toContain("late write v2");
     expect(t.counts.lateWrites).toBe(1);
   });
 
