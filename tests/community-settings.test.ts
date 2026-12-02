@@ -132,9 +132,9 @@ function renderAccess(accessible = true) {
   }));
 }
 
-function render(page: string) {
+function render(page: string, sub?: string) {
   return renderToStaticMarkup(createElement(CommunitySettingsView, {
-    cid: "community", page, mobileNav: null, onSelectPage: vi.fn(), onClose: vi.fn(),
+    cid: "community", page, sub, mobileNav: null, onSelectPage: vi.fn(), onClose: vi.fn(),
   }));
 }
 
@@ -165,23 +165,32 @@ describe("community settings visibility", () => {
     expect(html).not.toContain("Dissolve community");
   });
 
+  it("lists roles in hierarchy order with holder counts", () => {
+    const html = render("roles");
+    expect(html).toContain("Owner");
+    expect(html.indexOf("senior-role")).toBeLessThan(html.indexOf("junior-role"));
+    expect(html).not.toMatch(/<input|Create role/);
+  });
+
   it("shows senior roles as information rather than disabled editing forms", () => {
     state.permissions.next(PERM.MANAGE_ROLES);
-    const html = render("roles");
-    expect(html).toContain("Manage Community");
-    expect(html).not.toMatch(/<input|Save changes|Delete role|Add member/);
-    expect(html).toContain("New role");
+    expect(render("roles")).toContain("Create role");
+    const html = render("roles", "senior-role");
+    expect(html).toContain("Manage community");
+    expect(html).not.toMatch(/<input|Save changes|Delete role|Add members/);
   });
 
   it("hides all role mutation forms without Manage Roles", () => {
-    const html = render("roles");
-    expect(html).not.toMatch(/<input|New role|Save changes|Delete role|Add member/);
+    const html = render("roles", "junior-role");
+    expect(html).not.toMatch(/<input|Create role|Save changes|Delete role|Add members/);
   });
 
-  it("shows editing and grant controls for a manageable role", () => {
+  it("shows permission switches for a manageable role, saving only once changed", () => {
     state.roles.next([role("junior-role", 20)]);
     state.permissions.next(PERM.MANAGE_ROLES);
-    expect(render("roles")).toContain("Save changes");
+    const html = render("roles", "junior-role");
+    expect(html).toContain('class="toggle toggle-primary"');
+    expect(html).not.toContain("Save changes");
   });
 
   it("keeps members, channels, network and advanced read-only without permission", () => {

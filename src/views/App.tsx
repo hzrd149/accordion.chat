@@ -84,6 +84,7 @@ export function App() {
             <Route path="/c/:cid" element={<Shell />} />
             <Route path="/c/:cid/settings" element={<Shell />} />
             <Route path="/c/:cid/settings/:page" element={<Shell />} />
+            <Route path="/c/:cid/settings/:page/:sub" element={<Shell />} />
             <Route path="/c/:cid/mentions" element={<Shell />} />
             <Route path="/c/:cid/:channelId" element={<Shell />} />
             <Route path="*" element={<Navigate to="/" replace />} />
@@ -148,9 +149,11 @@ function Shell() {
   const onSettings = Boolean(settingsMatch || settingsRootMatch);
   const settingsPage = settingsMatch?.params.page ?? "profile";
   const adminMatch = useMatch("/c/:cid/settings/:page");
+  const adminSubMatch = useMatch("/c/:cid/settings/:page/:sub");
   const adminRootMatch = useMatch("/c/:cid/settings");
-  const onCommunitySettings = Boolean(adminMatch || adminRootMatch);
-  const communitySettingsPage = adminMatch?.params.page ?? "overview";
+  const onCommunitySettings = Boolean(adminMatch || adminSubMatch || adminRootMatch);
+  const communitySettingsPage = (adminMatch ?? adminSubMatch)?.params.page ?? "overview";
+  const communitySettingsSub = adminSubMatch?.params.sub;
   const mentionsMatch = useMatch("/c/:cid/mentions");
   const onMentions = Boolean(mentionsMatch);
   const devMode = useDevMode();
@@ -371,8 +374,9 @@ function Shell() {
           <CommunitySettingsView
             cid={activeCommunity.material.community_id}
             page={communitySettingsPage}
+            sub={communitySettingsSub}
             mobileNav={<MobileNavButton onClick={() => setNavOpen(true)} />}
-            onSelectPage={(p) => navigate(`/c/${activeCommunity.material.community_id}/settings/${p}`)}
+            onSelectPage={(p, sub) => navigate(`/c/${activeCommunity.material.community_id}/settings/${p}${sub ? `/${encodeURIComponent(sub)}` : ""}`)}
             onClose={() => navigate(`/c/${activeCommunity.material.community_id}`)}
           />
         ) : (

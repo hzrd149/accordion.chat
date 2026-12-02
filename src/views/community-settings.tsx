@@ -8,21 +8,18 @@ import { useConcord } from "../hooks/use-concord";
 import { useCommunity } from "../hooks/use-community";
 import { useDevMode } from "../hooks/use-dev-mode";
 import { clearCommunityReadState } from "../services/read-state";
-import { UserAvatar, UserName } from "../components/User";
 import { useCommunityImage, useDecryptedImage } from "../hooks/useDecryptedImage";
-import { useCommunityUserSearch } from "../hooks/use-user-search";
 import { PERM } from "@applesauce/concord";
 import { MessageExpiration } from "../components/MessageExpiration";
-import type { BlobPointer, PermName, Role } from "@applesauce/concord";
-import { canChangeMemberRole$ } from "../helpers/role-grant-permission";
-import { compareRoles, isCommunityRole, roleOrderPatch, roleRank } from "../helpers/roles";
-import { hasPerm, isCurrentStaff, parsePermissions } from "@applesauce/concord/helpers";
+import type { BlobPointer } from "@applesauce/concord";
+import { isCurrentStaff } from "@applesauce/concord/helpers";
 import { ConfirmModal } from "../components/modals";
 import { toastError, toastSuccess } from "../services/toasts";
 import { CommunityDebugPage } from "../components/dev/CommunityDebug";
 import { CommunityNetworkPage } from "../components/CommunityNetwork";
 import { ChannelsPage } from "./channel-settings/ChannelsPage";
 import { MembersPage } from "./community-members";
+import { RolesPage } from "./community-roles";
 import { InvitesPage, useCanManageInvites } from "./community-invites";
 import { CommunityUpgrades } from "../components/CommunityUpgrades";
 import { useCommunityUpgrades } from "../hooks/use-community-upgrades";
@@ -40,55 +37,28 @@ const PAGES: { id: PageId; label: string; icon: ReactNode; devOnly?: boolean; in
   { id: "debug", label: "Debug", icon: <Bug size={18} />, devOnly: true },
 ];
 
-const PERM_LABELS: Record<PermName, string> = {
-  MANAGE_ROLES: "Manage Roles",
-  MANAGE_CHANNELS: "Manage Channels",
-  MANAGE_METADATA: "Manage Community",
-  KICK: "Kick Members",
-  BAN: "Ban Members",
-  MANAGE_MESSAGES: "Manage Messages",
-  CREATE_INVITE: "Create Invites",
-  VIEW_AUDIT_LOG: "View Audit Log",
-  MENTION_EVERYONE: "Mention Everyone",
-  PIN_MESSAGES: "Pin Messages",
-  VIEW_CHANNEL: "View Channel",
-  SEND_MESSAGES: "Send Messages",
-  SEND_IN_THREADS: "Send in Threads",
-  ATTACH_FILES: "Attach Files",
-  ADD_REACTIONS: "Add Reactions",
-  READ_MESSAGE_HISTORY: "Read Message History",
-  CONNECT: "Connect to Voice",
-  SPEAK: "Speak",
-  VIDEO: "Share Video",
-  PRIORITY_SPEAKER: "Priority Speaker",
-  MUTE_MEMBERS: "Mute Members",
-  DEAFEN_MEMBERS: "Deafen Members",
-  MOVE_MEMBERS: "Move Members",
-  MODERATE_MEMBERS: "Time Out Members",
-  MANAGE_NICKNAMES: "Manage Nicknames",
-  CHANGE_NICKNAME: "Change Nickname",
-};
 
 // Each page below subscribes only the slices it renders, never the aggregate
 // `state$` — that re-emits on every chat message (presence moves the member set),
 // which would re-render the roles and channels UI on every message. These stable
 // empties keep a slice's pre-fold value from being a fresh identity each render.
-const NO_ROLES: Role[] = [];
 const NO_MEMBERS: ReadonlySet<string> = new Set();
-const NO_GRANTS: ReadonlyMap<string, string[]> = new Map();
 
 /** Full-page community settings, with a sub-page per admin area. */
 export function CommunitySettingsView({
   cid,
   page: pageParam,
+  sub,
   mobileNav,
   onSelectPage,
   onClose,
 }: {
   cid: string;
   page: string;
+  /** A page's own sub-route, such as the open role. */
+  sub?: string;
   mobileNav: ReactNode;
-  onSelectPage: (page: PageId) => void;
+  onSelectPage: (page: PageId, sub?: string) => void;
   onClose: () => void;
 }) {
   const account = useActiveAccount();
@@ -138,7 +108,7 @@ export function CommunitySettingsView({
         <div className={page === "debug" ? "w-full" : page === "members" || page === "channels" || page === "invites" ? "max-w-[880px]" : "max-w-[640px]"}>
           {page !== "debug" && <ControlKeyNotice cid={cid} />}
           {page === "overview" && <OverviewPage cid={cid} isOwner={isOwner} onClose={onClose} />}
-          {page === "roles" && <RolesPage cid={cid} />}
+          {page === "roles" && <RolesPage cid={cid} roleId={sub} onSelectRole={(id) => onSelectPage("roles", id)} />}
           {page === "members" && <MembersPage cid={cid} />}
           {page === "channels" && <ChannelsPage cid={cid} />}
           {page === "invites" && <InvitesPage cid={cid} />}
@@ -377,305 +347,6 @@ function ImageField({
 }
 
 // ---- Roles ---------------------------------------------------------------
-
-function RolesPage({ cid }: { cid: string }) {
-  const community = useCommunity(cid);
-  const roles = use$(community?.roles$) ?? NO_ROLES;
-  const dissolved = use$(community?.dissolved$) ?? false;
-  const canManageRoles = use$(() => community?.can$(PERM.MANAGE_ROLES), [community]) ?? false;
-  // A deleted role confers no permissions or rank but stays in `roles$` so history
-  // can still resolve it — it has no place in an editor listing live roles.
-  const serverRoles = roles.filter(isCommunityRole).sort(compareRoles);
-  const ranked = use$(() => community?.state$.pipe(
-    map((state) => state.everyone !== undefined), distinctUntilChanged(),
-  ), [community]) ?? false;
-  const [tab, setTab] = useState<string>(serverRoles[0]?.role_id ?? "new");
-
-  const canCreate = canManageRoles && !dissolved;
-  const selectedRole = serverRoles.find((r) => r.role_id === tab) ?? (!canCreate ? serverRoles[0] : undefined);
-  const activeTab = selectedRole ? selectedRole.role_id : "new";
-  const newRolePosition = Math.max(0, ...roles.flatMap((role) => role.position === undefined ? [] : [role.position])) + 1;
-
-  return (
-    <>
-      <h2 className="text-2xl font-bold mb-1">Roles</h2>
-      <p className="text-sm opacity-70 leading-relaxed mb-5">Roles bundle permissions you can grant to members. The owner is always supreme.</p>
-      <div className="tabs tabs-boxed mb-5 overflow-x-auto flex-nowrap">
-        {serverRoles.map((r) => (
-          <button key={r.role_id} className={`tab shrink-0 ${activeTab === r.role_id ? "tab-active" : ""}`} onClick={() => setTab(r.role_id)}>
-            {r.name}
-          </button>
-        ))}
-        {canCreate && <button className={`tab shrink-0 ${activeTab === "new" ? "tab-active" : ""}`} onClick={() => setTab("new")}>
-          New role
-        </button>}
-      </div>
-
-      {activeTab === "new" ? (
-        canCreate ? <NewRolePanel key={String(ranked)} cid={cid} position={newRolePosition} ranked={ranked} canCreate={canCreate} /> :
-          <p className="text-sm opacity-70">Select a role to view its permissions.</p>
-      ) : selectedRole ? (
-        <RolePanel cid={cid} role={selectedRole} dissolved={dissolved} onDeleted={() => setTab("new")} />
-      ) : null}
-    </>
-  );
-}
-
-function NewRolePanel({ cid, position, ranked, canCreate }: { cid: string; position: number; ranked: boolean; canCreate: boolean }) {
-  const community = useCommunity(cid);
-  const [name, setName] = useState("");
-  const [rank, setRank] = useState("");
-  const [perms, setPerms] = useState<Set<PermName>>(new Set());
-  const [busy, setBusy] = useState(false);
-
-  function toggle(p: PermName) {
-    const next = new Set(perms);
-    if (next.has(p)) next.delete(p);
-    else next.add(p);
-    setPerms(next);
-  }
-
-  async function create() {
-    if (!canCreate) return;
-    setBusy(true);
-    try {
-      let bits = 0n;
-      for (const p of perms) bits |= PERM[p];
-      await community?.admin.createRole(name.trim(), ranked ? rank : position, bits);
-      setName("");
-      setPerms(new Set());
-      toastSuccess("Role created");
-    } catch (e) {
-      toastError(e, "Create role failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <>
-      <h3 className="text-sm uppercase tracking-wide opacity-70 font-semibold mb-2">Create role</h3>
-      {!canCreate && <p className="text-sm opacity-70 leading-relaxed mb-5">You need Manage Roles permission to create roles.</p>}
-      <div className="mb-4">
-        <label className="label text-xs font-semibold uppercase opacity-70">Role name</label>
-        <input className="input input-bordered w-full" value={name} onChange={(e) => setName(e.target.value)} placeholder="Moderator" maxLength={64} disabled={!canCreate} />
-      </div>
-      <div className="mb-4">
-        {ranked && <>
-          <label className="label text-xs font-semibold uppercase opacity-70">Rank key</label>
-          <input className="input input-bordered w-full" value={rank} onChange={(e) => setRank(e.target.value)}
-            maxLength={32} placeholder="e.g. V" disabled={!canCreate} />
-          <p className="text-sm opacity-70">ASCII letters and digits, not ending in zero. Lower keys have higher authority; uppercase sorts before lowercase.</p>
-        </>}
-      </div>
-      <div className="mb-4">
-        <label className="label text-xs font-semibold uppercase opacity-70">Permissions</label>
-        {(Object.keys(PERM) as PermName[]).map((p) => (
-          <div key={p} className="flex items-center gap-2.5 py-1">
-            <input type="checkbox" className="checkbox checkbox-sm" id={`new-${p}`} checked={perms.has(p)} onChange={() => toggle(p)} disabled={!canCreate} />
-            <label htmlFor={`new-${p}`} className="cursor-pointer text-sm">
-              {PERM_LABELS[p]}
-            </label>
-          </div>
-        ))}
-      </div>
-      <div className="flex items-center gap-3.5 mt-5">
-        <button className="btn btn-primary" onClick={create} disabled={!canCreate || !name.trim() || (ranked && !rank) || busy}>
-          Create role
-        </button>
-      </div>
-    </>
-  );
-}
-
-function RolePanel({ cid, role, dissolved, onDeleted }: { cid: string; role: Role; dissolved: boolean; onDeleted: () => void }) {
-  const community = useCommunity(cid);
-  const members = use$(community?.members$) ?? NO_MEMBERS;
-  const grants = use$(community?.grants$) ?? NO_GRANTS;
-  const rank = roleRank(role);
-  const canManageRole = use$(() => community?.can$(PERM.MANAGE_ROLES, rank), [community, rank]) ?? false;
-  const [seededRole, setSeededRole] = useState(role.role_id);
-  const [name, setName] = useState(role.name);
-  const [position, setPosition] = useState(String(rank));
-  const [color, setColor] = useState(role.color ? `#${role.color.toString(16).padStart(6, "0")}` : "#5865f2");
-  const [perms, setPerms] = useState<Set<PermName>>(() => rolePermSet(role));
-  const [memberQuery, setMemberQuery] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-
-  if (role.role_id !== seededRole) {
-    setSeededRole(role.role_id);
-    setName(role.name);
-    setPosition(String(rank));
-    setColor(role.color ? `#${role.color.toString(16).padStart(6, "0")}` : "#5865f2");
-    setPerms(rolePermSet(role));
-    setMemberQuery("");
-  }
-
-  const canManage = canManageRole && !dissolved;
-  const holders = [...members].filter((m) => (grants.get(m) ?? []).includes(role.role_id)).sort();
-  const { search } = useCommunityUserSearch(community);
-  const owner = community?.material.owner;
-  const results = search(memberQuery, { exclude: owner ? [owner, ...holders] : holders });
-
-  function toggle(p: PermName) {
-    const next = new Set(perms);
-    if (next.has(p)) next.delete(p);
-    else next.add(p);
-    setPerms(next);
-  }
-
-  async function run(action: () => Promise<unknown> | undefined) {
-    if (!canManage) return;
-    setBusy(true);
-    try {
-      await action();
-    } catch (e) {
-      toastError(e, "Role update failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function save() {
-    await run(async () => {
-      let bits = 0n;
-      for (const p of perms) bits |= PERM[p];
-      const parsedColor = Number.parseInt(color.replace(/^#/, ""), 16);
-      await community?.admin.editRole(role.role_id, {
-        name: name.trim(),
-        ...roleOrderPatch(role, position),
-        permissions: bits.toString(),
-        color: Number.isFinite(parsedColor) ? parsedColor : 0,
-      });
-      toastSuccess("Role saved");
-    });
-  }
-
-  async function removeMember(member: string) {
-    await run(() => community?.admin.grantRoles(member,
-      (grants.get(member) ?? []).filter((rid) => rid !== role.role_id)));
-  }
-
-  async function addMember(member: string) {
-    await run(async () => {
-      const next = new Set(grants.get(member) ?? []);
-      next.add(role.role_id);
-      await community?.admin.grantRoles(member, [...next]);
-      setMemberQuery("");
-    });
-  }
-
-  return (
-    <>
-      <h3 className="text-sm uppercase tracking-wide opacity-70 font-semibold mb-2">{canManage ? "Edit role" : role.name}</h3>
-      {canManage ? <>
-      <div className="grid grid-cols-2 gap-4 mb-4 max-sm:grid-cols-1">
-        <div>
-          <label className="label text-xs font-semibold uppercase opacity-70">Role name</label>
-          <input className="input input-bordered w-full" value={name} onChange={(e) => setName(e.target.value)} maxLength={64} disabled={!canManage} />
-        </div>
-        <div>
-          <label className="label text-xs font-semibold uppercase opacity-70">{role.rank === undefined ? "Position" : "Rank key"}</label>
-          <input className="input input-bordered w-full" type={role.rank === undefined ? "number" : "text"} min={1}
-            value={position} onChange={(e) => setPosition(e.target.value)} disabled={!canManage} />
-        </div>
-      </div>
-      <div className="mb-4">
-        <label className="label text-xs font-semibold uppercase opacity-70">Color</label>
-        <input className="input input-bordered w-full max-w-40" type="color" value={color} onChange={(e) => setColor(e.target.value)} disabled={!canManage} />
-      </div>
-      <div className="mb-4">
-        <label className="label text-xs font-semibold uppercase opacity-70">Permissions</label>
-        {(Object.keys(PERM) as PermName[]).map((p) => (
-          <div key={p} className="flex items-center gap-2.5 py-1">
-            <input type="checkbox" className="checkbox checkbox-sm" id={`${role.role_id}-${p}`} checked={perms.has(p)} onChange={() => toggle(p)} disabled={!canManage} />
-            <label htmlFor={`${role.role_id}-${p}`} className="cursor-pointer text-sm">
-              {PERM_LABELS[p]}
-            </label>
-          </div>
-        ))}
-      </div>
-      <div className="flex items-center gap-3.5 mt-5 mb-7">
-        <button className="btn btn-primary" onClick={save} disabled={!canManage || !name.trim() || busy}>
-          {busy ? "Saving…" : "Save changes"}
-        </button>
-        <button className="btn btn-error btn-outline gap-2 ml-auto" onClick={() => setDeleteOpen(true)} disabled={!canManage || busy}>
-          <Trash2 size={16} />
-          Delete role
-        </button>
-      </div>
-      </> : <dl className="space-y-3">
-        <div><dt className="text-xs font-semibold uppercase opacity-70">{role.rank === undefined ? "Position" : "Rank key"}</dt><dd>{rank}</dd></div>
-        <div><dt className="text-xs font-semibold uppercase opacity-70">Permissions</dt><dd>{[...rolePermSet(role)].map((p) => PERM_LABELS[p]).join(", ") || "None"}</dd></div>
-      </dl>}
-
-      {deleteOpen && canManage && (
-        <ConfirmModal
-          title={`Delete ${role.name}?`}
-          danger
-          confirmLabel="Delete role"
-          onClose={() => setDeleteOpen(false)}
-          onConfirm={async () => {
-            await community?.admin.deleteRole(role.role_id);
-            onDeleted();
-          }}
-          body={
-            <p>
-              <strong>{role.name}</strong> stops conferring its permissions and rank to the{" "}
-              {holders.length} member{holders.length === 1 ? "" : "s"} holding it, and disappears
-              from this list. It stays readable in history, and members keep the grant itself — so
-              restoring the role would hand their authority straight back.
-            </p>
-          }
-        />
-      )}
-
-      <h3 className="text-sm uppercase tracking-wide opacity-70 font-semibold mt-6 mb-2">Members</h3>
-      {holders.length === 0 && <p className="text-sm opacity-70 leading-relaxed mb-3">No members have this role.</p>}
-      {holders.map((m) => (
-        <div key={m} className="flex items-center gap-2.5 p-2 rounded-lg hover:bg-base-200">
-          <UserAvatar pubkey={m} />
-          <div className="font-medium min-w-0 truncate"><UserName pubkey={m} /></div>
-          {canManage && <RoleGrantButton cid={cid} member={m} roleId={role.role_id} busy={busy} className="btn btn-ghost btn-sm ml-auto" onClick={() => removeMember(m)}>Remove</RoleGrantButton>}
-        </div>
-      ))}
-
-      {canManage && <>
-        <h3 className="text-sm uppercase tracking-wide opacity-70 font-semibold mt-6 mb-2">Add member</h3>
-        <input className="input input-bordered w-full" value={memberQuery} onChange={(e) => setMemberQuery(e.target.value)} placeholder="Search members by name or npub" />
-        <div className="mt-2 rounded-box border border-base-300 overflow-hidden">
-          {results.length === 0 ? (
-            <div className="p-3 text-sm opacity-70">No matching members.</div>
-          ) : (
-            results.map((c) => (
-              <RoleGrantButton key={c.pubkey} cid={cid} member={c.pubkey} roleId={role.role_id} busy={busy} className="w-full flex items-center gap-2.5 p-2 hover:bg-base-200 text-left min-w-0" onClick={() => addMember(c.pubkey)}>
-                <UserAvatar pubkey={c.pubkey} />
-                <span className="font-medium truncate">{c.name}</span>
-                <span className="text-xs opacity-60 ml-auto truncate max-sm:hidden">{c.npub}</span>
-              </RoleGrantButton>
-            ))
-          )}
-        </div>
-      </>}
-    </>
-  );
-}
-
-function rolePermSet(role: Role): Set<PermName> {
-  const bits = parsePermissions(role.permissions);
-  return new Set((Object.keys(PERM) as PermName[]).filter((p) => hasPerm(bits, PERM[p])));
-}
-
-function RoleGrantButton({ cid, member, roleId, busy, onClick, children, className }: {
-  cid: string; member: string; roleId: string; busy?: boolean;
-  onClick: () => void; children: ReactNode; className: string;
-}) {
-  const community = useCommunity(cid);
-  const allowed = use$(() => community && canChangeMemberRole$(community, member, roleId), [community, member, roleId]) ?? false;
-  if (!allowed) return null;
-  return <button className={className} disabled={busy} onClick={onClick}>{children}</button>;
-}
 
 // ---- Advanced (testing/debug actions) ------------------------------------
 
