@@ -285,6 +285,9 @@ export const ChannelComposer = memo(function ChannelComposer({
                     </span>
                   )}
                   <span className="truncate">{c.name}</span>
+                  {c.nickname && c.displayName && (
+                    <span className="truncate text-xs text-base-content/60">{c.displayName}</span>
+                  )}
                 </button>
               </li>
             ))}

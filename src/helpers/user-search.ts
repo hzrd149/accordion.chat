@@ -13,8 +13,10 @@ import { shortNpub } from "./util";
 export interface UserSearchEntry {
   pubkey: string;
   npub: string;
-  /** Display name once the kind-0 profile loads, else a short npub. */
+  /** Community nickname, else the display name once the kind-0 profile loads, else a short npub. */
   name: string;
+  /** Community nickname (CORD-04 §10), when the index has a nickname source. */
+  nickname?: string;
   displayName?: string;
   username?: string;
   nip05?: string;
@@ -39,6 +41,7 @@ const REBUILD_THRESHOLD = 32;
 
 const FUSE_OPTIONS: IFuseOptions<UserSearchEntry> = {
   keys: [
+    { name: "nickname", weight: 4 },
     { name: "displayName", weight: 3 },
     { name: "username", weight: 2 },
     { name: "nip05", weight: 1.5 },
@@ -62,12 +65,13 @@ export function parsePubkey(input: string): string | null {
   return null;
 }
 
-function toEntry(pubkey: string, npub: string, profile: UserSearchProfile | undefined): UserSearchEntry {
+function toEntry(pubkey: string, npub: string, profile: UserSearchProfile | undefined, nickname?: string): UserSearchEntry {
   const displayName = profile?.displayName || profile?.name || undefined;
   return {
     pubkey,
     npub,
-    name: displayName || shortNpub(pubkey),
+    name: nickname || displayName || shortNpub(pubkey),
+    nickname: nickname || undefined,
     displayName,
     username: profile?.name || undefined,
     nip05: profile?.nip05 || undefined,
@@ -83,20 +87,24 @@ export class UserSearchIndex {
   readonly version$ = new BehaviorSubject(0);
 
   private readonly entries = new Map<string, UserSearchEntry>();
-  private readonly profileSubs = new Map<string, { sub: Subscription | null }>();
+  private readonly profileSubs = new Map<string, MemberSlot>();
+  private nicknames: ReadonlyMap<string, string> = new Map();
   private readonly fuse = new Fuse<UserSearchEntry>([], FUSE_OPTIONS);
   private readonly pending = new Map<string, UserSearchEntry | null>();
   private sorted: UserSearchEntry[] | null = [];
   private flushScheduled = false;
   private disposed = false;
   private readonly membersSub: Subscription;
+  private readonly nicknamesSub?: Subscription;
   private readonly profile$: (pubkey: string) => Observable<UserSearchProfile | undefined>;
 
   constructor(
     members$: Observable<ReadonlySet<string> | Iterable<string>>,
     profile$: (pubkey: string) => Observable<UserSearchProfile | undefined>,
+    nicknames$?: Observable<ReadonlyMap<string, string>>,
   ) {
     this.profile$ = profile$;
+    this.nicknamesSub = nicknames$?.subscribe((names) => this.syncNicknames(names));
     this.membersSub = members$.subscribe((members) => this.syncMembers(new Set(members)));
   }
 
@@ -136,6 +144,7 @@ export class UserSearchIndex {
     if (this.disposed) return;
     this.disposed = true;
     this.membersSub.unsubscribe();
+    this.nicknamesSub?.unsubscribe();
     for (const slot of this.profileSubs.values()) slot.sub?.unsubscribe();
     this.profileSubs.clear();
     this.pending.clear();
@@ -159,15 +168,29 @@ export class UserSearchIndex {
         continue; // not a valid hex pubkey
       }
       // Searchable by npub immediately; the profile upgrades the entry in place.
-      this.queue(pubkey, toEntry(pubkey, npub, undefined));
+      this.queue(pubkey, toEntry(pubkey, npub, undefined, this.nicknames.get(pubkey)));
       // Record the slot before subscribing so a cached profile emitted synchronously
       // isn't mistaken for a callback from an already-removed member.
-      const slot = { sub: null as Subscription | null };
+      const slot: MemberSlot = { sub: null, npub };
       this.profileSubs.set(pubkey, slot);
       slot.sub = this.profile$(pubkey).subscribe((profile) => {
-        if (this.profileSubs.get(pubkey) === slot) this.queue(pubkey, toEntry(pubkey, npub, profile));
+        if (this.profileSubs.get(pubkey) !== slot) return;
+        slot.profile = profile;
+        this.queue(pubkey, toEntry(pubkey, npub, profile, this.nicknames.get(pubkey)));
       });
       if (this.profileSubs.get(pubkey) !== slot) slot.sub.unsubscribe();
+    }
+  }
+
+  /** Re-queue members whose nickname changed. */
+  private syncNicknames(next: ReadonlyMap<string, string>) {
+    if (this.disposed) return;
+    const prev = this.nicknames;
+    this.nicknames = next;
+    for (const pubkey of new Set([...prev.keys(), ...next.keys()])) {
+      if (prev.get(pubkey) === next.get(pubkey)) continue;
+      const slot = this.profileSubs.get(pubkey);
+      if (slot) this.queue(pubkey, toEntry(pubkey, slot.npub, slot.profile, next.get(pubkey)));
     }
   }
 
@@ -208,7 +231,13 @@ export class UserSearchIndex {
   }
 }
 
+interface MemberSlot {
+  sub: Subscription | null;
+  npub: string;
+  profile?: UserSearchProfile;
+}
+
 function sameEntry(a: UserSearchEntry, b: UserSearchEntry): boolean {
-  return a.name === b.name && a.displayName === b.displayName && a.username === b.username &&
+  return a.name === b.name && a.nickname === b.nickname && a.displayName === b.displayName && a.username === b.username &&
     a.nip05 === b.nip05 && a.picture === b.picture;
 }

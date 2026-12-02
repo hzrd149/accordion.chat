@@ -1,5 +1,5 @@
-// One local user-search index per community, built from `community.members$`
-// and kind-0 profiles and shared by every consumer (composer @-mentions, role
+// One local user-search index per community, built from `community.members$`,
+// community nicknames and kind-0 profiles and shared by every consumer (composer @-mentions, role
 // and channel member pickers, direct invites). Mirrors `voice/registry.ts`:
 // created on first use, disposed when the community leaves the client.
 
@@ -9,6 +9,7 @@ import { castEventStream } from "applesauce-common/observable";
 import { map } from "rxjs/operators";
 import { eventStore } from "../nostr";
 import { UserSearchIndex, type UserSearchProfile } from "../helpers/user-search";
+import { communityNicknames$ } from "../helpers/nicknames";
 
 const indexes = new Map<ConcordCommunity, UserSearchIndex>();
 
@@ -29,7 +30,7 @@ function memberProfile$(pubkey: string) {
 export function userIndexFor(community: ConcordCommunity): UserSearchIndex {
   let index = indexes.get(community);
   if (!index) {
-    index = new UserSearchIndex(community.members$, memberProfile$);
+    index = new UserSearchIndex(community.members$, memberProfile$, communityNicknames$(community));
     indexes.set(community, index);
   }
   return index;

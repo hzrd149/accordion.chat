@@ -6,7 +6,11 @@ import { UserSearchIndex, type UserSearchProfile } from "../src/helpers/user-sea
 const pk = (c: string) => c.repeat(64);
 const tick = () => new Promise<void>((resolve) => queueMicrotask(resolve));
 
-function setup(initial: string[], cached: Record<string, UserSearchProfile> = {}) {
+function setup(
+  initial: string[],
+  cached: Record<string, UserSearchProfile> = {},
+  nicknames$?: BehaviorSubject<ReadonlyMap<string, string>>,
+) {
   const members$ = new BehaviorSubject<ReadonlySet<string>>(new Set(initial));
   const profiles = new Map<string, BehaviorSubject<UserSearchProfile | undefined>>();
   const open = new Set<string>();
@@ -21,7 +25,7 @@ function setup(initial: string[], cached: Record<string, UserSearchProfile> = {}
         inner.unsubscribe();
       };
     });
-  const index = new UserSearchIndex(members$, profile$);
+  const index = new UserSearchIndex(members$, profile$, nicknames$);
   const setProfile = (pubkey: string, p: UserSearchProfile) => profiles.get(pubkey)!.next(p);
   return { index, members$, setProfile, open };
 }
@@ -89,6 +93,27 @@ describe("UserSearchIndex", () => {
     expect(index.version$.value).toBe(before + 1);
     expect(index.search("User 42")[0]?.name).toBe("User 42");
     expect(index.size).toBe(50);
+  });
+
+  it("prefers and matches community nicknames, following their changes", async () => {
+    const nicknames$ = new BehaviorSubject<ReadonlyMap<string, string>>(new Map([[pk("a"), "Captain"]]));
+    const { index } = setup([pk("a"), pk("b")], {
+      [pk("a")]: { displayName: "Alice" },
+      [pk("b")]: { displayName: "Bob" },
+    }, nicknames$);
+    await tick();
+    expect(index.get(pk("a"))).toMatchObject({ name: "Captain", nickname: "Captain", displayName: "Alice" });
+    expect(index.search("capt")[0]?.pubkey).toBe(pk("a"));
+    expect(index.search("alice")[0]?.pubkey).toBe(pk("a"));
+    expect(index.list().map((e) => e.name)).toEqual(["Bob", "Captain"]);
+
+    const version = index.version$.value;
+    nicknames$.next(new Map([[pk("b"), "Ace"]]));
+    await tick();
+    expect(index.version$.value).toBe(version + 1);
+    expect(index.get(pk("a"))?.name).toBe("Alice");
+    expect(index.get(pk("a"))?.nickname).toBeUndefined();
+    expect(index.list().map((e) => e.name)).toEqual(["Ace", "Alice"]);
   });
 
   it("dispose unsubscribes everything", async () => {
