@@ -193,7 +193,7 @@ export function DirectInviteModal({
           )}
         </div>
         <div className="font-semibold text-lg mt-1">
-          <UserName pubkey={pubkey} />
+          <UserName pubkey={pubkey} community={community} />
         </div>
         <div className="text-xs font-mono opacity-50">{shortNpub(pubkey)}</div>
         <div className="text-sm opacity-70 mt-2 flex items-center gap-1">

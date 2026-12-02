@@ -129,7 +129,7 @@ export function ChannelAccess({ cid, channel, rolesV2, canManage }: {
           {roster.map((m) => (
             <div key={m} className="flex items-center gap-2.5 p-2 rounded-lg hover:bg-base-200">
               <UserAvatar pubkey={m} />
-              <div className="font-medium min-w-0 truncate"><UserName pubkey={m} /></div>
+              <div className="font-medium min-w-0 truncate"><UserName pubkey={m} community={community} /></div>
               {m === owner && <span className="badge badge-warning badge-sm">Owner</span>}
               {canManage && permissions.remove.has(m) && m !== owner && (
                 <button className="btn btn-ghost btn-sm ml-auto" disabled={busy} onClick={() => setRemoveTarget(m)}>Remove</button>
@@ -164,7 +164,7 @@ export function ChannelAccess({ cid, channel, rolesV2, canManage }: {
           onClose={() => setRemoveTarget(null)}
           onConfirm={() => removeMember(removeTarget)}
           body={<p>
-            Remove <UserName pubkey={removeTarget} /> from <strong>#{channelLabel(channel)}</strong>?
+            Remove <UserName pubkey={removeTarget} community={community} /> from <strong>#{channelLabel(channel)}</strong>?
             They keep the messages they've already seen, but can't read anything sent afterward.
           </p>}
         />

@@ -6,6 +6,7 @@ import { clockTime, colorFor } from "../../helpers/util";
 import { UserAvatar, UserName } from "../../components/User";
 import type { Emoji } from "../../helpers/emoji";
 import type { ChatMessage } from "../../chat/fold";
+import type { ConcordCommunity } from "@applesauce/concord";
 import { ThreadView } from "./ThreadView";
 
 export function ThreadsPanel({
@@ -43,10 +44,14 @@ export function ThreadsPanel({
       />
     );
   }
-  return <ThreadIndex roots={roots} onOpen={(m) => onOpenThread(m.id)} />;
+  return <ThreadIndex community={community} roots={roots} onOpen={(m) => onOpenThread(m.id)} />;
 }
 
-function ThreadIndex({ roots, onOpen }: { roots: ChatMessage[]; onOpen: (m: ChatMessage) => void }) {
+function ThreadIndex({ community, roots, onOpen }: {
+  community: ConcordCommunity | undefined;
+  roots: ChatMessage[];
+  onOpen: (m: ChatMessage) => void;
+}) {
   if (roots.length === 0)
     return (
       <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-2 text-center text-base-content/60 p-4">
@@ -68,7 +73,7 @@ function ThreadIndex({ roots, onOpen }: { roots: ChatMessage[]; onOpen: (m: Chat
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-2">
               <span className="font-semibold truncate" style={{ color: colorFor(root.author) }}>
-                <UserName pubkey={root.author} />
+                <UserName pubkey={root.author} community={community} />
               </span>
               <span className="text-[11px] text-base-content/60 shrink-0 ml-auto">{clockTime(root.ms)}</span>
             </div>

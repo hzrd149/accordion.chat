@@ -498,7 +498,7 @@ function RoleMembers({ cid, role, holders, canManage }: { cid: string; role: Rol
           {holders.map((m) => (
             <div key={m} className="flex items-center gap-3 p-3">
               <UserAvatar pubkey={m} />
-              <div className="font-medium min-w-0 flex-1 truncate"><UserName pubkey={m} /></div>
+              <div className="font-medium min-w-0 flex-1 truncate"><UserName pubkey={m} community={community} /></div>
               {canManage && (
                 <GrantButton cid={cid} member={m} roleId={role.role_id}>
                   <button className="btn btn-ghost" disabled={busy !== null} onClick={() => setHeld(m, false)}>

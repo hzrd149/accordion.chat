@@ -159,14 +159,14 @@ export const ChannelMessage = memo(function ChannelMessage({
             title="Jump to replied message"
           >
             <Reply size={14} className="shrink-0" />
-            <span className="shrink-0"><UserName pubkey={m.replyTo.author} />:</span>
+            <span className="shrink-0"><UserName pubkey={m.replyTo.author} community={community} />:</span>
             <span className="truncate">{replyPreview}</span>
           </button>
         )}
         {showHeader && (
           <div className="flex items-baseline gap-2">
             <span className="font-semibold" style={{ color: colorFor(m.author) }}>
-              <UserName pubkey={m.author} />
+              <UserName pubkey={m.author} community={community} />
             </span>
             <span className="text-[11px] text-base-content/60">{formatTime(m.ms)}</span>
             {m.author === ownerPubkey && <span className="badge badge-warning badge-sm">Owner</span>}
@@ -295,7 +295,7 @@ export const ChannelMessage = memo(function ChannelMessage({
             <div className="mb-3 flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-semibold truncate" style={{ color: colorFor(m.author) }}>
-                  <UserName pubkey={m.author} />
+                  <UserName pubkey={m.author} community={community} />
                 </div>
                 <div className="text-sm text-base-content/70 line-clamp-2">{m.deleted ? "(message deleted)" : m.edited ?? m.content}</div>
               </div>

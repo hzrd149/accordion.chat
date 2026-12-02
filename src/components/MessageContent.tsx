@@ -494,7 +494,7 @@ export const MessageContent = memo(function MessageContent({
           items.push({
             node: (
               <span key={i} className="text-primary bg-primary/15 rounded px-0.5 font-medium">
-                @<UserName pubkey={pubkey} />
+                @<UserName pubkey={pubkey} community={community} />
               </span>
             ),
           });

@@ -32,6 +32,7 @@ import {
   type VoicePresenceFold,
 } from "../../voice/presence";
 import { useVoiceEngine } from "../../voice/registry";
+import { useCommunity } from "../../hooks/use-community";
 import { useCall } from "./call-context";
 import { voiceSenderKey } from "@applesauce/concord/helpers";
 import { randomBytes } from "../../helpers/bytes";
@@ -133,6 +134,7 @@ export function VoiceRoom({ call, onLeave }: { call: ActiveCall; onLeave: () => 
   const account = useActiveAccount();
   const { cid, channelId, broker } = call;
   const engine = useVoiceEngine(cid);
+  const community = useCommunity(cid);
 
   const voice = useMemo(() => engine?.voiceKeys(channelId), [engine, channelId]);
   const fold =
@@ -314,9 +316,9 @@ export function VoiceRoom({ call, onLeave }: { call: ActiveCall; onLeave: () => 
   // Identity → member resolution for the call UI (§4): our own identity is us;
   // anyone else's renders as a member only under a sole fresh presence claim.
   const resolveIdentity: VoiceIdentityResolver = (identity) => {
-    if (tokenData && identity === tokenData.identity) return { pubkey: account?.pubkey ?? "", verified: true };
+    if (tokenData && identity === tokenData.identity) return { pubkey: account?.pubkey ?? "", verified: true, community };
     const author = verifiedAuthorOf(fold, identity);
-    return author ? { pubkey: author, verified: true } : { pubkey: identity, verified: false };
+    return author ? { pubkey: author, verified: true, community } : { pubkey: identity, verified: false };
   };
 
   // The visible call surface renders into the current voice channel's slot

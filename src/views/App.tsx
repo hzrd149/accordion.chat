@@ -8,6 +8,7 @@ import { CallProvider } from "../components/voice/CallProvider";
 import { useCall } from "../components/voice/call-context";
 import { useConcord } from "../hooks/use-concord";
 import { useCommunity } from "../hooks/use-community";
+import { useCommunityUserNames } from "../hooks/use-user-search";
 import { useInvites } from "../hooks/use-invites";
 import { useUnreadCounts, type ChannelUnread } from "../chat/useUnread";
 import { useMentionCount, useMentions } from "../chat/useMentions";
@@ -568,6 +569,7 @@ function ChannelRow({
   onSelect: () => void;
 }) {
   const call = useCall();
+  const community = useCommunity(cid);
   const { fold, roster } = useChannelRoster(cid, channel.channel_id);
   const inThisCall = call.active?.channelId === channel.channel_id && call.active?.cid === cid;
   const inCall = fold.present.length > 0;
@@ -622,7 +624,7 @@ function ChannelRow({
               {r.author ? (
                 <>
                   <UserAvatar pubkey={r.author} className="w-5 h-5" />
-                  <span className="truncate"><UserName pubkey={r.author} /></span>
+                  <span className="truncate"><UserName pubkey={r.author} community={community} /></span>
                 </>
               ) : (
                 <span className="italic opacity-70">Unverified</span>
@@ -772,7 +774,7 @@ function Sidebar({
         <UserAvatar pubkey={account?.pubkey ?? ""} />
         <div className="flex-1 overflow-hidden">
           <div className="text-sm font-semibold text-base-content truncate">
-            <UserName pubkey={account?.pubkey ?? ""} />
+            <UserName pubkey={account?.pubkey ?? ""} community={community} />
           </div>
           <div className="text-[11px] text-base-content/60 truncate">{account?.pubkey === community?.material.owner ? "Owner" : "Member"}</div>
         </div>
@@ -874,7 +876,7 @@ function MentionsView({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline gap-2 flex-wrap">
                         <span className="font-semibold shrink-0" style={{ color: colorFor(m.author) }}>
-                          <UserName pubkey={m.author} />
+                          <UserName pubkey={m.author} community={community} />
                         </span>
                         <span className="text-[11px] text-base-content/60 shrink-0">{formatTime(m.ms)}</span>
                         <span className="inline-flex items-center gap-1 text-[11px] text-base-content/60 shrink-0">
@@ -966,8 +968,12 @@ function MemberList({ cid }: { cid: string }) {
   const roles = use$(community?.roles$) ?? NO_ROLES;
   const grants = use$(community?.grants$) ?? NO_GRANTS;
   const banlist = use$(community?.banlist$) ?? NO_MEMBERS;
+  const names = useCommunityUserNames(community);
   const owner = community?.material.owner ?? "";
   const rolesById = useMemo(() => new Map(roles.map((r) => [r.role_id, r])), [roles]);
+  // Alphabetical by shown name (nickname first), pubkey breaking ties.
+  const byName = (a: string, b: string) =>
+    (names.get(a) ?? a).localeCompare(names.get(b) ?? b, undefined, { sensitivity: "base" }) || a.localeCompare(b);
 
   // Each member's highest-authority Role, Discord-style: a
   // member is hoisted under one role only. The owner is special-cased above.
@@ -984,10 +990,10 @@ function MemberList({ cid }: { cid: string }) {
   );
 
   const row = (m: string, role?: Role) => (
-    <div className="flex items-center gap-2.5 px-2 py-1.5 rounded cursor-pointer hover:bg-base-300" key={m} title={m}>
+    <div className="flex items-center gap-2.5 px-2 py-1.5 rounded cursor-pointer hover:bg-base-300" key={m}>
       <UserAvatar pubkey={m} />
       <span className="font-medium truncate" style={role ? { color: roleColor(role.color) } : undefined}>
-        <UserName pubkey={m} />
+        <UserName pubkey={m} community={community} />
       </span>
       {m === owner ? (
         <span className="badge badge-warning badge-sm ml-auto">Owner</span>
@@ -1006,10 +1012,10 @@ function MemberList({ cid }: { cid: string }) {
   // Group the rest under their highest role, in authority order (lowest
   // `position` first), then a trailing roleless "Members" section.
   const nonOwner = members.filter((m) => m !== owner);
-  const roleless = nonOwner.filter((m) => !primaryRole(m)).sort();
+  const roleless = nonOwner.filter((m) => !primaryRole(m)).sort(byName);
   const sections = [...roles]
     .sort(compareRoles)
-    .map((r) => ({ role: r, members: nonOwner.filter((m) => primaryRole(m)?.role_id === r.role_id).sort() }))
+    .map((r) => ({ role: r, members: nonOwner.filter((m) => primaryRole(m)?.role_id === r.role_id).sort(byName) }))
     .filter((s) => s.members.length > 0);
 
   return (
@@ -1038,11 +1044,11 @@ function MemberList({ cid }: { cid: string }) {
       {banlist.size > 0 && (
         <>
           <h4 className="text-[11px] uppercase text-error px-2 pb-1.5 mt-3 mb-1">Banned — {banlist.size}</h4>
-          {[...banlist].sort().map((m) => (
-            <div className="flex items-center gap-2.5 px-2 py-1.5 rounded opacity-60" key={m} title={m}>
+          {[...banlist].sort(byName).map((m) => (
+            <div className="flex items-center gap-2.5 px-2 py-1.5 rounded opacity-60" key={m}>
               <UserAvatar pubkey={m} />
               <span className="font-medium truncate">
-                <UserName pubkey={m} />
+                <UserName pubkey={m} community={community} />
               </span>
               <span className="badge badge-sm ml-auto border-0 bg-error/15 text-error">Banned</span>
             </div>

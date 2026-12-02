@@ -218,7 +218,7 @@ export const ChannelComposer = memo(function ChannelComposer({
       {activeReply && (
         <div className="flex justify-between bg-base-200 rounded-t-lg px-4 py-1.5 text-[13px] text-base-content/60 -mb-1 max-sm:px-2">
           <span>
-            Replying to <UserName pubkey={activeReply.author} />
+            Replying to <UserName pubkey={activeReply.author} community={community} />
           </span>
           <button type="button" className="btn btn-ghost btn-sm btn-circle" onClick={() => {
             saved.update({ replyTo: undefined });

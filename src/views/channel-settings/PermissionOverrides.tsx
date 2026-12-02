@@ -84,7 +84,7 @@ export function PermissionOverrides({ cid, scope, canEdit }: { cid: string; scop
   function targetLabel(t: OverwriteTarget) {
     if (t.kind === "everyone") return <>@everyone</>;
     if (t.kind === "role") return <>{roles.find((r) => r.role_id === t.id)?.name ?? "Unknown role"}</>;
-    return <UserName pubkey={t.id} />;
+    return <UserName pubkey={t.id} community={community} />;
   }
 
   return (

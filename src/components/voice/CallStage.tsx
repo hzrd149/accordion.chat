@@ -26,7 +26,7 @@ function TileLabel({ identity }: { identity: string }) {
     );
   return (
     <span className="absolute left-1.5 bottom-1.5 max-w-[calc(100%-12px)] overflow-hidden text-ellipsis whitespace-nowrap rounded bg-black/55 px-1.5 py-px text-xs text-white">
-      <UserName pubkey={info.pubkey} />
+      <UserName pubkey={info.pubkey} community={info.community} />
     </span>
   );
 }

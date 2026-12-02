@@ -349,7 +349,7 @@ export function MemberDetail({ cid, member, onClose }: { cid: string; member: st
           await community?.admin.kick(member);
           onClose();
         }}
-        body={<p><UserName pubkey={member} /> will be removed from the community and lose their roles. They can rejoin with a new invite.</p>}
+        body={<p><UserName pubkey={member} community={community} /> will be removed from the community and lose their roles. They can rejoin with a new invite.</p>}
       />
     );
   }
@@ -367,7 +367,7 @@ export function MemberDetail({ cid, member, onClose }: { cid: string; member: st
         body={
           <>
             <p>
-              <UserName pubkey={member} /> will be removed from the community, lose their roles, and be
+              <UserName pubkey={member} community={community} /> will be removed from the community, lose their roles, and be
               blocked from rejoining. They lose access to every channel and call from now on.
             </p>
             <p className="text-sm opacity-70 leading-relaxed">

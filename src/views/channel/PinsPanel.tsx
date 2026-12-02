@@ -107,7 +107,7 @@ function PinCard({ pin, community, channelId, busy, onJump, onUnpin }: {
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-2">
             <span className="font-semibold truncate" style={{ color: colorFor(rumor.pubkey) }}>
-              <UserName pubkey={rumor.pubkey} />
+              <UserName pubkey={rumor.pubkey} community={community} />
             </span>
             <span className="text-[11px] text-base-content/60 shrink-0">{formatTime(rumorMs(rumor))}</span>
             <div className="ml-auto flex shrink-0 gap-1">

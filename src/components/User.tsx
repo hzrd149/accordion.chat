@@ -3,8 +3,10 @@ import { use$ } from "applesauce-react/hooks";
 import { castUser, Profile } from "applesauce-common/casts";
 import { castEventStream } from "applesauce-common/observable";
 import { of } from "rxjs";
+import type { ConcordCommunity } from "@applesauce/concord";
 import { eventStore } from "../nostr";
 import { colorFor, initials, shortNpub } from "../helpers/util";
+import { useNickname } from "../hooks/use-nickname";
 
 type UserPubkey = string | null | undefined;
 
@@ -26,11 +28,18 @@ function useProfile(pubkey: UserPubkey): Profile | undefined {
   return use$(profile$);
 }
 
-/** A user's display name — the kind-0 name once loaded, else a short npub. */
-export function UserName({ pubkey }: { pubkey: UserPubkey }) {
+/**
+ * A user's display name — the kind-0 name once loaded, else a short npub.
+ * Given a `community`, their nickname there wins (CORD-04 §10), with the
+ * profile name kept one hover away.
+ */
+export function UserName({ pubkey, community }: { pubkey: UserPubkey; community?: ConcordCommunity }) {
   const profile = useProfile(pubkey);
+  const nickname = useNickname(community, pubkey);
   if (!isValidPubkey(pubkey)) return <>Unknown user</>;
-  return <>{profile?.displayName || shortNpub(pubkey)}</>;
+  const profileName = profile?.displayName || shortNpub(pubkey);
+  if (nickname) return <span title={profileName}>{nickname}</span>;
+  return <>{profileName}</>;
 }
 
 /**

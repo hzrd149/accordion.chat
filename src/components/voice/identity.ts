@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { ConcordCommunity } from "@applesauce/concord";
 
 /** What a call UI knows about an SFU participant identity (CORD-07 §4). */
 export interface VoiceIdentityInfo {
@@ -6,6 +7,8 @@ export interface VoiceIdentityInfo {
   pubkey: string;
   /** True only under a sole fresh presence claim (or our own identity). */
   verified: boolean;
+  /** The call's community, so verified members show their nickname there (CORD-04 §10). */
+  community?: ConcordCommunity;
 }
 
 export type VoiceIdentityResolver = (identity: string) => VoiceIdentityInfo;
