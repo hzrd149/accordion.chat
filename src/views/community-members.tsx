@@ -16,6 +16,7 @@ import { compareRoles, isCommunityRole, roleColor } from "../helpers/roles";
 import { parsePubkey } from "../helpers/user-search";
 import { shortNpub } from "../helpers/util";
 import { channelRoster } from "../chat/channel-roles";
+import { communityNicknames$ } from "../helpers/nicknames";
 import { toastError, toastSuccess } from "../services/toasts";
 
 // Stable empties so a slice's pre-fold value isn't a fresh identity each render.
@@ -61,13 +62,9 @@ function useTimeouts(community: ConcordCommunity | undefined) {
   return use$(() => community?.state$.pipe(map((s) => s.timeouts ?? NO_TIMEOUTS), distinctUntilChanged()), [community]) ?? NO_TIMEOUTS;
 }
 
-/** Current non-empty community nicknames (member → name). */
+/** Effective community nicknames (member → name), as every other view shows them. */
 function useNicknames(community: ConcordCommunity | undefined) {
-  return use$(() => community?.state$.pipe(
-    map((s) => s.nicknames),
-    distinctUntilChanged(),
-    map((nicks) => nicks ? new Map([...nicks].filter(([, n]) => n.name).map(([m, n]) => [m, n.name])) : NO_NICKNAMES),
-  ), [community]) ?? NO_NICKNAMES;
+  return use$(() => (community ? communityNicknames$(community) : undefined), [community]) ?? NO_NICKNAMES;
 }
 
 function activeTimeout(timeouts: ReadonlyMap<string, { until: number; from: number }>, member: string, now: number) {
