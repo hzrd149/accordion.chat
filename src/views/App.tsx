@@ -15,6 +15,7 @@ import { useMentionCount, useMentions } from "../chat/useMentions";
 import { Login } from "./Login";
 import { CreateChannelModal, CreateCommunityModal, JoinModal, Modal } from "../components/modals";
 import { InviteModal } from "../components/invite-links";
+import { NicknameModal } from "../components/NicknameModal";
 import { colorFor, formatTime } from "../helpers/util";
 import { defaultRoute } from "../helpers/route-defaults";
 import { getLastChannel, setLastChannel } from "../services/last-channel";
@@ -667,6 +668,8 @@ function Sidebar({
   // they have to re-emit when a role grant changes the answer.
   const canManageChannels = use$(() => community?.can$(PERM.MANAGE_CHANNELS), [community]) ?? false;
   const canInvite = use$(() => community?.can$(PERM.CREATE_INVITE), [community]) ?? false;
+  const canNickname = use$(() => community?.can$(PERM.CHANGE_NICKNAME), [community]) ?? false;
+  const [editingNickname, setEditingNickname] = useState(false);
   const bannerUrl = useDecryptedImage(community, "banner");
   const readState = useReadState(pubkey);
 
@@ -682,6 +685,18 @@ function Sidebar({
   // Mentions badge uses the same accessible channels as navigation.
   const mentionsLastRead = getMentionsLastRead(readState, cid);
   const mentionUnread = useMentionCount(community, cid, channelIds, pubkey, mentionsLastRead);
+
+  const identity = (
+    <>
+      <UserAvatar pubkey={pubkey} />
+      <div className="flex-1 overflow-hidden text-left">
+        <div className="text-sm font-semibold text-base-content truncate">
+          <UserName pubkey={pubkey} community={community} />
+        </div>
+        <div className="text-[11px] text-base-content/60 truncate">{pubkey === community?.material.owner ? "Owner" : "Member"}</div>
+      </div>
+    </>
+  );
 
   return (
     <div className="w-60 bg-base-200 flex flex-col shrink-0 max-md:h-full">
@@ -771,13 +786,14 @@ function Sidebar({
         )}
       </div>
       <div className="h-13 bg-base-300 flex items-center px-2 gap-2 shrink-0">
-        <UserAvatar pubkey={account?.pubkey ?? ""} />
-        <div className="flex-1 overflow-hidden">
-          <div className="text-sm font-semibold text-base-content truncate">
-            <UserName pubkey={account?.pubkey ?? ""} community={community} />
-          </div>
-          <div className="text-[11px] text-base-content/60 truncate">{account?.pubkey === community?.material.owner ? "Owner" : "Member"}</div>
-        </div>
+        {canNickname && !dissolved && community ? (
+          <button className="flex-1 min-w-0 flex items-center gap-2 rounded-lg p-1 -m-1 hover:bg-base-200"
+            title="Change your nickname in this community" onClick={() => setEditingNickname(true)}>
+            {identity}
+          </button>
+        ) : (
+          <div className="flex-1 min-w-0 flex items-center gap-2">{identity}</div>
+        )}
         <ThemeToggle />
         <button
           className="btn btn-ghost btn-sm btn-circle"
@@ -789,6 +805,9 @@ function Sidebar({
           <LogOut size={18} />
         </button>
       </div>
+      {editingNickname && community && (
+        <NicknameModal community={community} pubkey={pubkey} onClose={() => setEditingNickname(false)} />
+      )}
     </div>
   );
 }
