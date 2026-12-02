@@ -22,6 +22,7 @@ import { observePlaneRumors } from "../../services/concord-envelopes";
 import { compareRumorEditions, decodePerms, tagVal, vskLabel } from "../../helpers/control-debug";
 import { compareRoles, roleRank } from "../../helpers/roles";
 import { ControlPublisher } from "./ControlPublisher";
+import { EpochsPanel, useEpochEvidence } from "./EpochTransitions";
 import { UserLabel } from "../User";
 import { formatTime } from "../../helpers/util";
 import { dateTime, deriveGenerationKeys, generationRows, shortHex, stringify } from "../../helpers/concord-history";
@@ -513,7 +514,7 @@ function groupChains(rumors: Rumor[]): EntityChain[] {
 
 type EditionStatus = { displayed: boolean; verified: boolean; removal: boolean };
 
-function EditionRow({ rumor, status }: { rumor: Rumor; status: EditionStatus }) {
+function EditionRow({ rumor, status, epochs }: { rumor: Rumor; status: EditionStatus; epochs?: number[] }) {
   const [open, setOpen] = useState(false);
   const ev = tagVal(rumor, "ev");
   const ep = tagVal(rumor, "ep");
@@ -529,6 +530,11 @@ function EditionRow({ rumor, status }: { rumor: Rumor; status: EditionStatus }) 
         {status.removal && <span className="badge badge-xs badge-error shrink-0">removal floor</span>}
         {!applied && !status.removal && (
           <span className="badge badge-xs badge-ghost shrink-0" title="Superseded or rejected">not applied</span>
+        )}
+        {epochs && (
+          <span className="badge badge-xs badge-outline badge-info shrink-0" title="Epochs whose control address holds this edition">
+            {epochs.length ? `ep ${[...epochs].sort((a, b) => a - b).join("·")}` : "no epoch"}
+          </span>
         )}
         <UserLabel pubkey={rumor.pubkey} className="shrink-0" />
         <span className="opacity-40 truncate flex-1">{rumor.content || "(empty)"}</span>
@@ -546,7 +552,7 @@ function EditionRow({ rumor, status }: { rumor: Rumor; status: EditionStatus }) 
   );
 }
 
-function EditionsPanel({ rumors, state, initialQuery = "" }: { rumors: Rumor[]; state: CommunityState; initialQuery?: string }) {
+function EditionsPanel({ rumors, state, initialQuery = "", epochsByRumor }: { rumors: Rumor[]; state: CommunityState; initialQuery?: string; epochsByRumor?: Map<string, number[]> }) {
   const [vskFilter, setVskFilter] = useState("all");
   const [query, setQuery] = useState(initialQuery);
   const [problemsOnly, setProblemsOnly] = useState(false);
@@ -588,7 +594,7 @@ function EditionsPanel({ rumors, state, initialQuery = "" }: { rumors: Rumor[]; 
                   eid: c.eid,
                   suspended: !!cv?.suspended.has(c.eid),
                   pending_evidence: pendingEids.has(c.eid),
-                  editions: c.editions.map((r) => ({ verified: ids.verified.has(r.id), displayed: ids.displayed.has(r.id), removal_floor: ids.removal.has(r.id), rumor: r })),
+                  editions: c.editions.map((r) => ({ verified: ids.verified.has(r.id), displayed: ids.displayed.has(r.id), removal_floor: ids.removal.has(r.id), epochs: epochsByRumor?.get(r.id), rumor: r })),
                 })),
               )
             }
@@ -632,6 +638,7 @@ function EditionsPanel({ rumors, state, initialQuery = "" }: { rumors: Rumor[]; 
               key={r.id}
               rumor={r}
               status={{ displayed: ids.displayed.has(r.id), verified: ids.verified.has(r.id), removal: ids.removal.has(r.id) }}
+              epochs={epochsByRumor ? epochsByRumor.get(r.id) ?? [] : undefined}
             />
           ))}
         </div>
@@ -642,7 +649,7 @@ function EditionsPanel({ rumors, state, initialQuery = "" }: { rumors: Rumor[]; 
 
 // ---- shell -----------------------------------------------------------------
 
-type Tab = "planes" | "verification" | "editions" | "state" | "publish";
+type Tab = "planes" | "epochs" | "verification" | "editions" | "state" | "publish";
 
 /** The full control-plane view of one community, in horizontal sub-tabs. */
 export function ControlPlaneInspector({ cid }: { cid: string }) {
@@ -654,12 +661,18 @@ export function ControlPlaneInspector({ cid }: { cid: string }) {
   const rumors = (use$(() => observePlaneRumors(community, "control"), [community]) as Rumor[] | undefined) ?? [];
   const [tab, setTab] = useState<Tab>("planes");
   const [editionsQuery, setEditionsQuery] = useState("");
+  const epochEvidence = useEpochEvidence(community, state?.material);
+  const showEditions = (eid: string) => {
+    setEditionsQuery(eid);
+    setTab("editions");
+  };
 
   if (!community || !state || !account) return <p className="opacity-70">Loading community…</p>;
   const cv = state.controlVerification;
   const problems = (cv?.suspended.size ?? 0) + (cv?.pending.length ?? 0);
   const tabs: { id: Tab; label: ReactNode }[] = [
     { id: "planes", label: "Planes" },
+    { id: "epochs", label: "Epochs" },
     {
       id: "verification",
       label: <>Verification{problems > 0 && <span className="badge badge-warning badge-xs">{problems}</span>}</>,
@@ -675,7 +688,10 @@ export function ControlPlaneInspector({ cid }: { cid: string }) {
       <div className="flex-1 min-w-0 flex flex-col gap-4">
         {tab === "planes" && <PlanesPanel community={community} state={state} rumors={rumors} />}
         {tab === "verification" && <VerificationPanel state={state} />}
-        {tab === "editions" && <EditionsPanel key={editionsQuery} rumors={rumors} state={state} initialQuery={editionsQuery} />}
+        {tab === "epochs" && <EpochsPanel material={state.material} evidence={epochEvidence} onShowEditions={showEditions} />}
+        {tab === "editions" && (
+          <EditionsPanel key={editionsQuery} rumors={rumors} state={state} initialQuery={editionsQuery} epochsByRumor={epochEvidence.epochsByRumor} />
+        )}
         {tab === "state" && <StatePanel state={state} />}
         {tab === "publish" && (
           <ControlPublisher
@@ -683,10 +699,7 @@ export function ControlPlaneInspector({ cid }: { cid: string }) {
             state={state}
             self={account.pubkey}
             rumors={rumors}
-            onShowEditions={(eid) => {
-              setEditionsQuery(eid);
-              setTab("editions");
-            }}
+            onShowEditions={showEditions}
           />
         )}
       </div>

@@ -1,5 +1,5 @@
 import { Envelopes } from "@applesauce/concord";
-import type { ConcordCommunity, Rumor } from "@applesauce/concord";
+import type { ConcordCommunity, DecodedEvent, Rumor } from "@applesauce/concord";
 import { auditTime, BehaviorSubject, catchError, defer, distinctUntilChanged, EMPTY, from, map, merge, startWith, switchMap, takeUntil } from "rxjs";
 
 type Database = Envelopes.ConcordEnvelopeDatabase;
@@ -75,4 +75,59 @@ async function readPlane(database: Database, planeType: "control" | "guestbook",
     partitionsCursor = partitions.cursor;
   } while (partitionsCursor);
   return [...rumors.values()].sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
+}
+
+/**
+ * Every retained control envelope as decoded events, grouped by the control address that
+ * delivered it. The Epochs audit maps each address back to its held epoch.
+ */
+export function observeControlByAddress(community: ConcordCommunity | undefined) {
+  if (!community) return EMPTY;
+  return communityEnvelopeDatabase$(community).pipe(switchMap((database) => database
+    ? merge(database.changes$, community.epoch$).pipe(
+      startWith(undefined),
+      auditTime(300),
+      switchMap(() => defer(() => from(readControlByAddress(database))).pipe(
+        catchError((error: unknown) => {
+          console.warn("Could not read retained control envelopes", error);
+          return EMPTY;
+        }),
+      )),
+    )
+    : EMPTY), takeUntil(community.disposed$));
+}
+
+async function readControlByAddress(database: Database): Promise<Map<string, DecodedEvent[]>> {
+  const byAddress = new Map<string, Map<string, DecodedEvent>>();
+  let partitionsCursor: string | undefined;
+  do {
+    const partitions = await database.partitions({ limit: 100, cursor: partitionsCursor });
+    for (const partition of partitions.rows) {
+      if (partition.state !== "open") continue;
+      let cursor: string | undefined;
+      do {
+        const page = await database.envelopes({}, {
+          partition: partition.partition, generation: partition.generation, planeType: "control",
+        }, { limit: 200, cursor });
+        for (const row of page.rows) {
+          const events = byAddress.get(row.wrapAddress) ?? new Map<string, DecodedEvent>();
+          if (!events.has(row.rumorId)) {
+            events.set(row.rumorId, {
+              rumor: row.rumor,
+              author: row.author,
+              wrapId: row.wrapId,
+              wrapAuthor: row.wrapAddress,
+              sealKind: row.sealKind,
+              ms: row.ms,
+              seal: row.seal,
+            });
+          }
+          byAddress.set(row.wrapAddress, events);
+        }
+        cursor = page.cursor;
+      } while (cursor);
+    }
+    partitionsCursor = partitions.cursor;
+  } while (partitionsCursor);
+  return new Map([...byAddress].map(([address, events]) => [address, [...events.values()]]));
 }
