@@ -40,6 +40,7 @@ export interface ThreadComment {
   content: string;
   ms: number;
   deleted: boolean;
+  reactions: ChatMessage["reactions"];
   root: { id: string; author: string; kind: number };
   parent: { id: string; author: string; kind: number };
   attachments: MediaAttachment[];
@@ -111,14 +112,14 @@ export function foldChannel(visible: readonly ConcordChannelMessage[], effects: 
       if (!root || !parent || root.kind !== MESSAGE) continue;
       const comments = threads.get(root.id) ?? [];
       comments.push({ id: r.id, author: r.pubkey, content, ms: rumorMs(r),
-        deleted: false, root, parent, attachments,
+        deleted: false, reactions: [], root, parent, attachments,
         emojiTags: stableEmojiTags, raw: r });
       threads.set(root.id, comments);
     }
   }
   for (const r of effects) {
     if (r.kind === REACTION && !authorDeleted.has(`${r.pubkey}:${r.id}`)) {
-      const target = r.tags.find((t) => t[0] === "e")?.[1];
+      const target = r.tags.filter((t) => t[0] === "e").at(-1)?.[1];
       if (!target) continue;
       const emojis = reactions.get(target) ?? new Map();
       const entry = emojis.get(r.content) ?? {
@@ -152,6 +153,17 @@ export function foldChannel(visible: readonly ConcordChannelMessage[], effects: 
     }
   }
   for (const [rootId, comments] of threads) {
+    for (let i = 0; i < comments.length; i++) {
+      const comment = comments[i];
+      const grouped = reactions.get(comment.id);
+      const next = [...(grouped ?? [])].map(([emoji, { url, authors }]) => ({
+        emoji, url, count: authors.size, authors: [...authors],
+      }));
+      if (comment.reactions.length !== next.length || next.some((reaction, index) => {
+        const old = comment.reactions[index];
+        return old.emoji !== reaction.emoji || old.url !== reaction.url || !sameItems(old.authors, reaction.authors);
+      })) comments[i] = { ...comment, reactions: next };
+    }
     comments.sort(compareRows);
     const old = previous?.threads.get(rootId);
     threads.set(rootId, old && sameItems(old, comments) ? old : comments);

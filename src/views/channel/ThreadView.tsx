@@ -14,6 +14,7 @@ import type { ChatMessage } from "../../chat/fold";
 import { displaySubject, getSubject } from "@applesauce/concord/helpers";
 import { kinds } from "nostr-tools";
 import { ThreadComposer } from "./ThreadComposer";
+import { ForumVotes } from "../../components/ForumVotes";
 
 /** NIP-22 comment kind — the app's thread replies (rooted on chat messages). */
 const COMMENT_KIND = 1111;
@@ -89,20 +90,20 @@ export function ThreadView({
       <div className={fullPage
         ? "flex-1 min-h-0 overflow-y-auto"
         : "flex-1 min-h-0 overflow-y-auto px-4 pb-4 flex flex-col-reverse"}>
-        <div>
+        <div className={fullPage ? "mx-auto w-full max-w-4xl text-base" : undefined}>
           {fullPage && (
-            <h1 ref={headingRef} tabIndex={-1} className="bg-base-200 px-4 py-4 break-words text-2xl font-semibold sm:px-8 sm:text-3xl">
+            <h1 ref={headingRef} tabIndex={-1} className="px-4 pt-3 pb-2 break-words text-lg font-semibold">
               {displaySubject(subject ?? "").trim() || "Untitled post"}
             </h1>
           )}
-          <div className={fullPage ? "flex gap-4 px-4 py-5 sm:px-8" : "flex gap-3 pb-3"}>
-            <UserAvatar pubkey={root.author} className="w-10 h-10 mt-0.5" />
+          <div className={fullPage ? "flex gap-3 px-4 pb-4" : "flex gap-3 pb-3"}>
+            <UserAvatar pubkey={root.author} className="w-8 h-8 mt-0.5" />
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2 flex-wrap">
                 <span className="font-semibold" style={{ color: colorFor(root.author) }}>
                   <UserName pubkey={root.author} />
                 </span>
-                <span className={fullPage ? "text-sm text-base-content/70" : "text-[11px] text-base-content/60"}>{formatTime(root.ms)}</span>
+                <span className={fullPage ? "text-base text-base-content/60" : "text-[11px] text-base-content/60"}>{formatTime(root.ms)}</span>
               </div>
               {root.deleted ? (
                 <div className="text-base-content/60 italic">(message deleted)</div>
@@ -110,6 +111,9 @@ export function ThreadView({
                 <>
                   {!fullPage && subject !== undefined && <h3 className="break-words font-semibold">{displaySubject(subject)}</h3>}
                   <MessageContent community={community} channelId={channelId} text={root.edited ?? root.content} attachments={root.attachments} emojiTags={root.emojiTags} />
+                  {fullPage && <div className="mt-2">
+                    <ForumVotes message={root} community={community} channelId={channelId} canWrite={canWrite} />
+                  </div>}
                 </>
               )}
             </div>
@@ -117,7 +121,7 @@ export function ThreadView({
 
           {comments.length > 0 && (
             <h2 className={fullPage
-              ? "bg-base-300 px-4 py-2 text-lg font-semibold sm:px-8"
+              ? "mx-4 border-y border-base-300 py-2 text-base font-normal text-base-content/60"
               : "flex items-center gap-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-base-content/50"}>
               <span className="shrink-0">{comments.length} {comments.length === 1 ? "reply" : "replies"}</span>
               {!fullPage && <span className="h-px flex-1 bg-base-300" />}
@@ -132,7 +136,7 @@ export function ThreadView({
             return (
               <div
                 className={`group flex gap-3 ${fullPage
-                  ? "flex-wrap items-start border-b border-base-300/60 px-4 py-4 odd:bg-base-200/50 sm:px-8"
+                  ? "items-start border-b border-base-300/60 px-4 py-3"
                   : "-mx-2 rounded-lg px-2 py-1.5"}
                   ${replying ? "!bg-primary/10" : ""} ${!fullPage && !replying ? "hover:bg-base-300/50" : ""}`}
                 key={comment.id}
@@ -140,7 +144,7 @@ export function ThreadView({
                 <UserAvatar pubkey={comment.author} className="w-8 h-8 mt-0.5" />
                 <div className="min-w-0 flex-1">
                   {parentComment && (
-                    <div className={`flex items-center gap-1 mb-0.5 text-base-content/60 min-w-0 ${fullPage ? "text-sm" : "text-[11px]"}`}>
+                    <div className={`flex items-center gap-1 mb-0.5 text-base-content/60 min-w-0 ${fullPage ? "text-base" : "text-[11px]"}`}>
                       <CornerDownRight size={11} className="shrink-0" />
                       <span className="shrink-0">replying to</span>
                       <span className="font-medium truncate" style={{ color: colorFor(parentComment.author) }}>
@@ -152,23 +156,28 @@ export function ThreadView({
                     <span className={fullPage ? "font-semibold" : "font-semibold text-sm"} style={{ color: colorFor(comment.author) }}>
                       <UserName pubkey={comment.author} />
                     </span>
-                    <span className={fullPage ? "text-sm text-base-content/70" : "text-[11px] text-base-content/60"}>{fullPage ? formatTime(comment.ms) : clockTime(comment.ms)}</span>
+                    <span className={fullPage ? "text-base text-base-content/60" : "text-[11px] text-base-content/60"}>{fullPage ? formatTime(comment.ms) : clockTime(comment.ms)}</span>
                   </div>
                   {comment.deleted ? (
                     <div className="text-base-content/60 italic">(message deleted)</div>
                   ) : (
                     <MessageContent community={community} channelId={channelId} text={comment.content} attachments={comment.attachments} emojiTags={comment.emojiTags} />
                   )}
+                  {fullPage && !comment.deleted && <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <ForumVotes message={comment} community={community} channelId={channelId} canWrite={canWrite} />
+                    {canWrite && <button className="btn btn-ghost text-base text-base-content/60"
+                      onClick={() => setReplyParent({ id: comment.id, author: comment.author, kind: COMMENT_KIND })}>
+                      <Reply size={14} /> Reply
+                    </button>}
+                  </div>}
                 </div>
-                {canWrite && (
+                {canWrite && !fullPage && (
                   <button
-                    className={fullPage
-                      ? "btn btn-ghost min-h-11 text-base"
-                      : "btn btn-ghost btn-xs btn-circle self-start shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:opacity-100"}
+                    className="btn btn-ghost btn-xs btn-circle self-start shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-md:opacity-100"
                     title="Reply to this comment"
                     onClick={() => setReplyParent({ id: comment.id, author: comment.author, kind: COMMENT_KIND })}
                   >
-                    <Reply size={fullPage ? 18 : 14} /> {fullPage && "Reply"}
+                    <Reply size={14} />
                   </button>
                 )}
               </div>

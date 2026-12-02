@@ -257,30 +257,31 @@ export function ChannelView({
       }}>Return to latest messages</button>}
       {!postId && isForum && channelAccessible && (
         <div role="group" aria-label="Channel view" className="flex flex-wrap items-center gap-2 border-b border-base-300 px-4 py-2">
-          <button type="button" className={`btn min-h-11 text-base ${!showTimeline ? "btn-active" : "btn-ghost"}`}
+          <button type="button" className={`btn text-base ${!showTimeline ? "btn-active" : "btn-ghost"}`}
             aria-pressed={!showTimeline} onClick={() => setViewChoice({ jumpTargetId, timeline: false })}>Posts</button>
-          <button type="button" className={`btn min-h-11 text-base ${showTimeline ? "btn-active" : "btn-ghost"}`}
+          <button type="button" className={`btn text-base ${showTimeline ? "btn-active" : "btn-ghost"}`}
             aria-pressed={showTimeline} onClick={() => {
               setNewPostOpen(false);
               setViewChoice({ jumpTargetId, timeline: true });
             }}>Timeline</button>
           {canWrite && !showTimeline && (
-            <button ref={newPostButton} type="button" className="btn btn-primary ml-auto min-h-11 text-base"
+            <button ref={newPostButton} type="button" className="btn btn-primary text-base ml-auto"
               aria-expanded={composingPost} onClick={() => setNewPostOpen(true)}>
-              <Plus size={20} aria-hidden="true" /> New post
+              <Plus size={16} aria-hidden="true" /> New post
             </button>
           )}
         </div>
       )}
       {isForum && channelAccessible && (!showTimeline || postId) && (
         <ForumPosts messages={messages} onOpenThread={navigateToPost} hidden={Boolean(postId) || (composingPost && canWrite)}
+          community={community} channelId={channelId} canWrite={canWrite}
           loading={feed.loading} localEnd={feed.localEnd} error={feed.error} onLoadOlder={feed.loadOlder} onRetry={feed.retry} />
       )}
       {postId ? (
         <>
-          <div className="shrink-0 border-b border-base-300 px-4 py-2">
-            <button type="button" className="btn btn-ghost min-h-11 text-base" onClick={() => navigateToPost(null)}>
-              <ArrowLeft size={20} aria-hidden="true" /> All posts
+          <div className="shrink-0 px-4 pt-2">
+            <button type="button" className="btn btn-ghost text-base" onClick={() => navigateToPost(null)}>
+              <ArrowLeft size={16} aria-hidden="true" /> All posts
             </button>
           </div>
           {post && channelAccessible ? (

@@ -74,6 +74,24 @@ describe("SDK channel presentation adapter", () => {
     expect(removed.threads.size).toBe(0);
   });
 
+  it("projects reply votes, deduplicates authors and observes vote removal without mutating snapshots", () => {
+    const visible = [row(rumor("message")), row(reply)];
+    const vote = rumor("vote", 7, [["e", "message"], ["e", "reply"]], "+");
+    const duplicate = { ...vote, id: "duplicate" };
+    const initial = foldChannel(visible, [vote, duplicate]);
+    expect(initial.messages[0].reactions).toEqual([]);
+    expect(initial.threads.get("message")?.[0].reactions).toEqual([
+      { emoji: "+", count: 1, authors: ["author"], url: undefined },
+    ]);
+    expect(foldChannel(visible, [vote, duplicate], initial)).toBe(initial);
+    const removed = foldChannel(visible, [
+      vote, duplicate, rumor("delete", 5, [["e", "vote"], ["e", "duplicate"]]),
+    ], initial);
+    expect(removed.threads.get("message")?.[0].reactions).toEqual([]);
+    expect(initial.threads.get("message")?.[0].reactions[0].count).toBe(1);
+    expect(removed.messages).toBe(initial.messages);
+  });
+
   it("updates aggregates without mutating previous snapshots or replacing unchanged reaction arrays", () => {
     const message = row(rumor("message"));
     const reaction = rumor("reaction", 7, [["e", "message"]], "👍");

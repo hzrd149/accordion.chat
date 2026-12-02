@@ -4,9 +4,14 @@ import { displaySubject, getSubject } from "@applesauce/concord/helpers";
 import type { ChatMessage } from "../chat/fold";
 import { formatTime } from "../helpers/util";
 import { UserName } from "./User";
+import type { ConcordCommunity } from "@applesauce/concord";
+import { ForumVotes } from "./ForumVotes";
 
 export function ForumPosts({
   messages,
+  community,
+  channelId,
+  canWrite,
   onOpenThread,
   hidden,
   loading = false,
@@ -16,6 +21,9 @@ export function ForumPosts({
   onRetry,
 }: {
   messages: ChatMessage[];
+  community: ConcordCommunity | undefined;
+  channelId: string;
+  canWrite: boolean;
   hidden: boolean;
   onOpenThread: (id: string) => void;
   loading?: boolean;
@@ -55,17 +63,17 @@ export function ForumPosts({
   return (
     <section aria-label="Forum posts" className={hidden ? "hidden" : "flex min-h-0 flex-1 flex-col px-4 max-sm:px-2"}>
       <div className="flex flex-wrap items-center gap-2 py-3">
-        <label className="input min-h-11 min-w-40 flex-1 text-base">
+        <label className="input min-w-40 flex-1 text-base">
           <Search size={16} aria-hidden="true" />
           <input type="search" aria-label="Search posts" placeholder="Search posts" value={query}
             onChange={(event) => setQuery(event.target.value)} />
         </label>
-        <select className="select min-h-11 w-auto text-base" aria-label="Filter posts" value={filter}
+        <select className="select w-auto text-base" aria-label="Filter posts" value={filter}
           onChange={(event) => setFilter(event.target.value)}>
           <option value="all">All posts</option>
           <option value="unanswered">Unanswered</option>
         </select>
-        <select className="select min-h-11 w-auto text-base" aria-label="Sort posts" value={sort}
+        <select className="select w-auto text-base" aria-label="Sort posts" value={sort}
           onChange={(event) => setSort(event.target.value)}>
           <option value="newest">Newest</option>
           <option value="oldest">Oldest</option>
@@ -78,31 +86,32 @@ export function ForumPosts({
             {loading ? "Loading posts…" : posts.length ? "No loaded posts match your filters." : "No posts loaded yet."}
           </p>
         ) : (
-          <ul className="divide-y divide-base-300 rounded-box border border-base-300">
+          <ul className="divide-y divide-base-300 border-y border-base-300">
             {visible.map(({ message, title }) => (
-              <li key={message.id}>
+              <li key={message.id} className="py-2">
                 <button type="button"
-                  className="flex w-full flex-wrap items-start gap-x-4 gap-y-2 rounded-box p-4 text-left hover:bg-base-200 focus-visible:outline focus-visible:outline-primary"
+                  className="flex w-full flex-wrap items-start gap-x-4 gap-y-2 px-2 py-1 text-left hover:bg-base-200 focus-visible:outline focus-visible:outline-primary"
                   onClick={() => onOpenThread(message.id)}>
                   <span className="min-w-40 flex-1">
-                    <span className="block break-words text-lg font-semibold">{title}</span>
-                    <span className="line-clamp-2 break-words text-base text-base-content/80">{message.edited ?? message.content}</span>
-                    <span className="mt-1 flex flex-wrap items-center gap-x-2 text-sm text-base-content/60">
+                    <span className="block break-words text-base font-semibold">{title}</span>
+                    <span className="line-clamp-1 break-words text-base text-base-content/70">{message.edited ?? message.content}</span>
+                    <span className="mt-1 flex flex-wrap items-center gap-x-2 text-base text-base-content/60">
                       <UserName pubkey={message.author} />
                       <time dateTime={new Date(message.ms).toISOString()}>{formatTime(message.ms)}</time>
                     </span>
                   </span>
-                  <span className="inline-flex shrink-0 items-center gap-1.5 text-base text-base-content/70">
-                    <MessageSquare size={18} aria-hidden="true" />
+                  <span className="inline-flex shrink-0 items-center gap-1.5 text-base text-base-content/60">
+                    <MessageSquare size={14} aria-hidden="true" />
                     {message.threadReplyCount} {message.threadReplyCount === 1 ? "reply" : "replies"}
                   </span>
                 </button>
+                <ForumVotes message={message} community={community} channelId={channelId} canWrite={canWrite} />
               </li>
             ))}
           </ul>
         )}
-        <div ref={end} role="status" className="py-3 text-center text-sm text-base-content/60">
-          {error ? <>{error} <button type="button" className="btn btn-ghost btn-xs" onClick={onRetry}>Retry</button></>
+        <div ref={end} role="status" className="py-3 text-center text-base text-base-content/60">
+          {error ? <>{error} <button type="button" className="btn btn-ghost text-base" onClick={onRetry}>Retry</button></>
             : loading ? "Loading older posts…" : localEnd ? "No older messages stored locally." : "Scroll for older posts"}
         </div>
       </div>

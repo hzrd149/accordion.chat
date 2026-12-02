@@ -86,17 +86,17 @@ export function ThreadComposer({
   }
 
   return (
-    <div className={fullPage ? "bg-base-200 px-4 py-5 sm:px-8" : "shrink-0 px-4 pb-4 max-sm:px-2"}>
-      {(error || saved.error) && <p role="alert" className="text-error text-sm">{error || saved.error}</p>}
+    <div className={fullPage ? "px-4 py-4" : "shrink-0 px-4 pb-4 max-sm:px-2"}>
+      {(error || saved.error) && <p role="alert" className="text-error text-base">{error || saved.error}</p>}
       {replyingTo && (
-        <div className={`flex items-center justify-between gap-2 px-1 pb-1 text-base-content/60 ${fullPage ? "text-base" : "text-[12px]"}`}>
+        <div className="flex items-center justify-between gap-2 px-1 pb-1 text-base-content/60 text-base">
           <span className="flex items-center gap-1 min-w-0">
             <CornerDownRight size={12} className="shrink-0" />
             <span className="truncate">
               Replying to <UserName pubkey={replyingTo} />
             </span>
           </span>
-          <button className={fullPage ? "btn btn-ghost min-h-11 shrink-0" : "btn btn-ghost btn-xs btn-circle shrink-0"} title="Reply to the thread instead" onClick={onClear}>
+          <button className={fullPage ? "btn btn-ghost text-base shrink-0" : "btn btn-ghost btn-xs btn-circle shrink-0"} title="Reply to the thread instead" onClick={onClear}>
             <X size={fullPage ? 18 : 14} /> {fullPage && "Cancel"}
           </button>
         </div>
@@ -125,13 +125,13 @@ export function ThreadComposer({
           saved.update({ files: [...files, ...Array.from(event.currentTarget.files ?? [])] });
           event.currentTarget.value = "";
         }} />
-        <button type="button" className={fullPage ? "btn btn-ghost min-h-11" : "btn btn-ghost btn-sm btn-circle"}
+        <button type="button" className={fullPage ? "btn btn-ghost text-base" : "btn btn-ghost btn-sm btn-circle"}
           aria-label="Attach media" title="Attach media" disabled={!saved.ready || sending}
           onClick={() => fileInputRef.current?.click()}>
           <Paperclip size={18} aria-hidden="true" /> {fullPage && "Attach media"}
         </button>
         <span className="relative inline-flex shrink-0">
-          <button className={fullPage ? "btn btn-ghost min-h-11" : "btn btn-ghost btn-sm btn-circle"} title="Emoji" disabled={!saved.ready} onClick={() => setPickerOpen((v) => !v)}>
+          <button className={fullPage ? "btn btn-ghost text-base" : "btn btn-ghost btn-sm btn-circle"} title="Emoji" disabled={!saved.ready} onClick={() => setPickerOpen((v) => !v)}>
             <SmilePlus size={18} /> {fullPage && "Emoji"}
           </button>
           {pickerOpen && (
@@ -148,7 +148,7 @@ export function ThreadComposer({
           ref={textareaRef}
           className={fullPage ? "textarea order-first w-full resize-y bg-base-100 text-base" : "flex-1 min-w-0 min-h-9 max-h-35 resize-y bg-transparent outline-none border-0 leading-snug text-base-content"}
           disabled={!saved.ready}
-          rows={fullPage ? 4 : 1}
+          rows={fullPage ? 3 : 1}
           aria-label="Reply"
           placeholder={replyingTo ? "Write a reply…" : "Reply in thread"}
           value={text}
@@ -161,7 +161,7 @@ export function ThreadComposer({
           }}
         />
         <button
-          className={fullPage ? "btn btn-primary ml-auto min-h-11 text-base" : "btn btn-primary btn-sm btn-circle shrink-0"}
+          className={fullPage ? "btn btn-primary text-base ml-auto" : "btn btn-primary btn-sm btn-circle shrink-0"}
           title={fullPage ? "Post reply" : "Send"}
           onClick={send}
           disabled={!saved.ready || sending || (!text.trim() && !files.length)}
