@@ -33,14 +33,14 @@ export function ForumVotes({ message, community, channelId, canWrite }: {
   return (
     <div className="flex flex-wrap items-center gap-1">
       <div role="group" aria-label="Post votes" className="inline-flex items-center text-base-content/60">
-        <button type="button" className={`btn btn-ghost btn-square ${account && up?.authors.includes(account.pubkey) ? "text-primary" : ""}`}
+        <button type="button" className={`btn btn-ghost h-8 min-h-8 w-8 rounded-md p-0 shadow-none ${account && up?.authors.includes(account.pubkey) ? "text-primary" : ""}`}
           aria-label="Upvote" aria-pressed={Boolean(account && up?.authors.includes(account.pubkey))}
           disabled={!canWrite || !account || !community || busy || message.deleted} onClick={() => vote("+")}>
           <ArrowUp size={16} />
         </button>
         <span className="min-w-5 text-center text-base tabular-nums" aria-label={`Score: ${score}`} aria-live="polite"
           title={`${up?.count ?? 0} upvotes, ${down?.count ?? 0} downvotes`}>{score}</span>
-        <button type="button" className={`btn btn-ghost btn-square ${account && down?.authors.includes(account.pubkey) ? "text-primary" : ""}`}
+        <button type="button" className={`btn btn-ghost h-8 min-h-8 w-8 rounded-md p-0 shadow-none ${account && down?.authors.includes(account.pubkey) ? "text-primary" : ""}`}
           aria-label="Downvote" aria-pressed={Boolean(account && down?.authors.includes(account.pubkey))}
           disabled={!canWrite || !account || !community || busy || message.deleted} onClick={() => vote("-")}>
           <ArrowDown size={16} />

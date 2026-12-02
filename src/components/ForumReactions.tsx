@@ -37,7 +37,7 @@ export function ForumReactions({ message, community, channelId, canWrite, favori
       <ForumVotes message={message} community={community} channelId={channelId} canWrite={canWrite} />
       {message.reactions.filter(({ emoji }) => emoji !== "+" && emoji !== "-").map((reaction) => (
         <button type="button" key={reaction.emoji}
-          className={`btn text-base font-normal ${account && reaction.authors.includes(account.pubkey) ? "border-primary bg-primary/15" : "btn-ghost"}`}
+          className={`btn h-8 min-h-8 gap-1 rounded-md px-2 text-base font-normal shadow-none ${account && reaction.authors.includes(account.pubkey) ? "border-primary/30 bg-primary/10" : "btn-ghost text-base-content/60"}`}
           aria-label={`React with ${reaction.emoji}, ${reaction.count} reactions`}
           aria-pressed={Boolean(account && reaction.authors.includes(account.pubkey))}
           disabled={disabled}
@@ -45,16 +45,16 @@ export function ForumReactions({ message, community, channelId, canWrite, favori
             ? { shortcode: reaction.emoji.replace(/^:|:$/g, ""), url: reaction.url }
             : reaction.emoji)}>
           {reaction.url
-            ? <img className="h-[1.35em] w-auto object-contain" src={reaction.url} alt={reaction.emoji} loading="lazy" />
+            ? <img className="h-4 w-auto object-contain" src={reaction.url} alt={reaction.emoji} loading="lazy" />
             : reaction.emoji}
           <span>{reaction.count}</span>
         </button>
       ))}
       {canWrite && !message.deleted && <span className="relative inline-flex">
-        <button type="button" className="btn btn-ghost btn-square" title="Add reaction"
+        <button type="button" className="btn btn-ghost h-8 min-h-8 w-8 rounded-md p-0 text-base-content/50 shadow-none" title="Add reaction"
           aria-label="Add reaction" aria-expanded={pickerOpen} aria-haspopup="menu"
           disabled={disabled} onClick={() => setPickerOpen((open) => !open)}>
-          <SmilePlus size={20} />
+          <SmilePlus size={16} />
         </button>
         {pickerOpen && !disabled && <EmojiPicker regularSize favorites={favorites} onPick={react}
           onClose={() => setPickerOpen(false)} />}
