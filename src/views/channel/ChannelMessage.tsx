@@ -5,6 +5,7 @@ import { sendEditWithEmojis } from "../../chat/actions";
 import { RawEventModal } from "../../components/modals";
 import { clockTime, colorFor, formatTime } from "../../helpers/util";
 import { UserAvatar, UserName } from "../../components/User";
+import { MessageEditor } from "../../components/MessageEditor";
 import { MessageContent } from "../../components/MessageContent";
 import { pinMessage } from "../../helpers/pins";
 import { EmojiPicker } from "../../components/EmojiPicker";
@@ -173,15 +174,17 @@ export const ChannelMessage = memo(function ChannelMessage({
           </div>
         )}
         {editing ? (
-          <input
-            className="input input-bordered input-sm w-full"
+          <MessageEditor
+            community={community}
             value={editText}
+            onChange={setEditText}
             autoFocus
-            onChange={(e) => setEditText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") saveEdit();
-              if (e.key === "Escape") setEditing(false);
-            }}
+            submitOnEnter
+            onSubmit={() => void saveEdit()}
+            onEscape={() => setEditing(false)}
+            ariaLabel="Edit message"
+            className="rounded-field border border-base-300 bg-base-100 px-3 py-1.5 max-h-50 overflow-y-auto text-sm leading-snug"
+            wrapperClassName="w-full"
           />
         ) : m.deleted ? (
           <div className="text-base-content/60 italic">(message deleted)</div>

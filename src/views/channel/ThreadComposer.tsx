@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CornerDownRight, Loader2, Paperclip, Send, SmilePlus, X } from "lucide-react";
 import { UserName } from "../../components/User";
+import { MessageEditor, type MessageEditorHandle } from "../../components/MessageEditor";
 import { EmojiPicker } from "../../components/EmojiPicker";
 import { dedupeEmojis, type Emoji } from "../../helpers/emoji";
 import type { ConcordChannelDraft, ConcordCommunity, Drafts, Media } from "@applesauce/concord";
@@ -38,9 +39,9 @@ export function ThreadComposer({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [upload, setUpload] = useState<Media.ConcordUploadProgress | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<MessageEditorHandle>(null);
   useEffect(() => {
-    if (fullPage && replyingTo && saved.ready) textareaRef.current?.focus();
+    if (fullPage && replyingTo && saved.ready) editorRef.current?.focus();
   }, [fullPage, replyingTo, saved.ready]);
 
   async function send() {
@@ -71,20 +72,8 @@ export function ThreadComposer({
   // Insert an emoji (unicode or `:shortcode:`) at the caret, preserving focus.
   function insertEmoji(emoji: string | Emoji) {
     const insert = typeof emoji === "string" ? emoji : `:${emoji.shortcode}:`;
-    const el = textareaRef.current;
-    if (!el) {
-      setText((t) => `${t}${insert}`);
-      return;
-    }
-    const start = el.selectionStart ?? text.length;
-    const end = el.selectionEnd ?? text.length;
-    const next = text.slice(0, start) + insert + text.slice(end);
-    setText(next);
-    requestAnimationFrame(() => {
-      el.focus();
-      const caret = start + insert.length;
-      el.setSelectionRange(caret, caret);
-    });
+    if (editorRef.current) editorRef.current.insertText(insert);
+    else setText((t) => `${t}${insert}`);
   }
 
   return (
@@ -146,21 +135,18 @@ export function ThreadComposer({
             />
           )}
         </span>
-        <textarea
-          ref={textareaRef}
-          className={fullPage ? "textarea order-first w-full resize-y bg-base-100 text-base" : "flex-1 min-w-0 min-h-9 max-h-35 resize-y bg-transparent outline-none border-0 leading-snug text-base-content"}
-          disabled={!saved.ready}
-          rows={fullPage ? 3 : 1}
-          aria-label="Reply"
-          placeholder={replyingTo ? "Write a reply…" : "Reply in thread"}
+        <MessageEditor
+          ref={editorRef}
+          community={community}
           value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (!fullPage && e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              send();
-            }
-          }}
+          onChange={setText}
+          disabled={!saved.ready}
+          submitOnEnter={!fullPage}
+          onSubmit={() => void send()}
+          ariaLabel="Reply"
+          placeholder={replyingTo ? "Write a reply…" : "Reply in thread"}
+          className={fullPage ? "textarea w-full min-h-24 bg-base-100 text-base" : "py-1.5 max-h-35 overflow-y-auto leading-snug text-base-content"}
+          wrapperClassName={fullPage ? "order-first w-full" : "flex-1 self-center"}
         />
         <button
           className={fullPage ? "btn btn-primary text-base ml-auto" : "btn btn-primary btn-sm btn-circle shrink-0"}

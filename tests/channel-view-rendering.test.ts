@@ -163,7 +163,7 @@ it("mounts the actual timeline and composer together without duplicate keys", as
   await render(vi.fn());
   await settle();
   expect(host.querySelectorAll('[class*="overflow-anchor"]')).toHaveLength(1);
-  expect(host.querySelectorAll("textarea")).toHaveLength(1);
+  expect(host.querySelectorAll("[contenteditable]")).toHaveLength(1);
   expect(draft.load).toHaveBeenCalledTimes(1);
   expect(errors).not.toHaveBeenCalled();
 });
@@ -174,7 +174,8 @@ it("settles while idle and preserves the same scroll element across parent/obser
   await render(commits);
   await settle();
   const scroll = host.querySelector('[class*="overflow-anchor"]')!;
-  const textarea = host.querySelector("textarea")!;
+  const textarea = host.querySelector("[contenteditable]")!;
+  expect(textarea).not.toBeNull();
   const mountedRows = state.rowMounts.mock.calls.length;
   const renderedRows = state.rowRenders.mock.calls.length;
   const scrollListeners = () => listeners.mock.calls.filter(([type]) => type === "scroll").length;
@@ -184,7 +185,7 @@ it("settles while idle and preserves the same scroll element across parent/obser
     await notifyObservers();
     await settle();
     expect(host.querySelector('[class*="overflow-anchor"]')).toBe(scroll);
-    expect(host.querySelector("textarea")).toBe(textarea);
+    expect(host.querySelector("[contenteditable]")).toBe(textarea);
   }
   expect(scrollListeners()).toBe(subscriptions);
   expect(draft.load).toHaveBeenCalledTimes(1);

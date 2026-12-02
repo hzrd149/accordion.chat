@@ -1,0 +1,67 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from "vitest";
+import { Editor } from "@tiptap/core";
+import { nip19 } from "nostr-tools";
+import { docToText, findMentionQuery, insertMention, messageEditorExtensions, textToDoc } from "../src/helpers/message-editor";
+
+const alice = "a".repeat(64);
+const bob = "b".repeat(64);
+const npubA = nip19.npubEncode(alice);
+const nprofileB = nip19.nprofileEncode({ pubkey: bob, relays: ["wss://relay.example"] });
+
+let editor: Editor | undefined;
+afterEach(() => editor?.destroy());
+
+function make(text: string) {
+  editor = new Editor({ extensions: messageEditorExtensions(), content: textToDoc(text) });
+  return editor;
+}
+
+function mentions(e: Editor) {
+  const found: string[] = [];
+  e.state.doc.descendants((node) => {
+    if (node.type.name === "nprofile") found.push(node.attrs.pubkey);
+  });
+  return found;
+}
+
+describe("message editor document", () => {
+  it.each([
+    "",
+    "plain text",
+    `hi nostr:${npubA} and nostr:${nprofileB}!`,
+    `line one\n\nnostr:${npubA}\nlast :wave:`,
+    `not a mention: https://example.com/nostr:${npubA} or bare ${npubA}`,
+  ])("round-trips %j", (text) => {
+    expect(docToText(make(text))).toBe(text);
+  });
+
+  it("turns stored nostr: profile links into mention nodes", () => {
+    const e = make(`hi nostr:${npubA} and nostr:${nprofileB} nostr:npub1invalid`);
+    expect(mentions(e)).toEqual([alice, bob]);
+  });
+
+  it("finds the @query before the caret and replaces it with a mention", () => {
+    const e = make("hello @ali");
+    e.commands.setTextSelection(e.state.doc.content.size - 1);
+    const query = findMentionQuery(e);
+    expect(query).toMatchObject({ query: "ali" });
+    insertMention(e, query!, npubA);
+    expect(docToText(e)).toBe(`hello nostr:${npubA} `);
+    expect(findMentionQuery(e)).toBeNull();
+  });
+
+  it("counts earlier mentions when locating a later @query", () => {
+    const e = make(`nostr:${npubA} hi @b`);
+    e.commands.setTextSelection(e.state.doc.content.size - 1);
+    const query = findMentionQuery(e)!;
+    insertMention(e, query, nip19.npubEncode(bob));
+    expect(docToText(e)).toBe(`nostr:${npubA} hi nostr:${nip19.npubEncode(bob)} `);
+  });
+
+  it("ignores an @ inside a word", () => {
+    const e = make("mail@ex");
+    e.commands.setTextSelection(e.state.doc.content.size - 1);
+    expect(findMentionQuery(e)).toBeNull();
+  });
+});

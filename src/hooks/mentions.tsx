@@ -1,7 +1,7 @@
-// @-mention support for the composer. Candidates come from the community's
-// shared local search index (`services/user-search.ts`); selecting one inserts
-// a `nostr:npub…` link into the draft — the chat rumor builder (`messageRumor`)
-// turns that into the NIP-C7 `p` tag automatically.
+// @-mention support for the composer (`components/MessageEditor`). Candidates
+// come from the community's shared local search index (`services/user-search.ts`);
+// selecting one inserts a mention node that the draft stores as a `nostr:npub…`
+// link — the chat rumor builder (`messageRumor`) turns that into the NIP-C7 `p` tag.
 
 import type { UserSearchEntry } from "../helpers/user-search";
 

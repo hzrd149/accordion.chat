@@ -1,9 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Loader2, Paperclip, SmilePlus, X } from "lucide-react";
-import { colorFor } from "../../helpers/util";
 import { UserName } from "../../components/User";
-import { detectMention, type MentionCandidate } from "../../hooks/mentions";
-import { useCommunityUserSearch } from "../../hooks/use-user-search";
+import { MessageEditor, type MessageEditorHandle } from "../../components/MessageEditor";
 import { EmojiPicker } from "../../components/EmojiPicker";
 import type { Emoji } from "../../helpers/emoji";
 import type { ConcordCommunity, ConcordChannelDraft, Media } from "@applesauce/concord";
@@ -58,7 +56,7 @@ export const ChannelComposer = memo(function ChannelComposer({
   const [upload, setUpload] = useState<Media.ConcordUploadProgress | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<MessageEditorHandle>(null);
 
   // What this send is busy with, so a slow encrypt or Blossom upload reads as
   // progress rather than a dead Send button. Once every file is up, the publish
@@ -69,65 +67,17 @@ export const ChannelComposer = memo(function ChannelComposer({
       ? `${upload.phase === "encrypting" ? "Encrypting" : "Uploading"} file ${upload.done + 1} of ${upload.total}…`
       : "Sending…";
 
-  // @-mention menu: `mention` holds the active `@token` (query + `@` index);
-  // `mentionIndex` is the keyboard-highlighted candidate.
-  // Local-only: the community's shared member index, never the network.
-  const { search: searchMentions } = useCommunityUserSearch(community);
-  const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
-  const [mentionIndex, setMentionIndex] = useState(0);
-  const mentionResults = mention ? searchMentions(mention.query) : [];
-  const mentionOpen = mention !== null && mentionResults.length > 0;
-  const activeIndex = Math.min(mentionIndex, mentionResults.length - 1);
-
-  // Re-detect the active `@token` from a value + caret and reset the highlight.
-  function syncMention(value: string, caret: number) {
-    setMention(detectMention(value, caret));
-    setMentionIndex(0);
-  }
-
-  // Replace the `@token` with a `nostr:npub…` link; `messageRumor` adds the p tag.
-  function insertMention(c: MentionCandidate) {
-    if (!mention) return;
-    const end = mention.start + 1 + mention.query.length;
-    const insert = `nostr:${c.npub} `;
-    const next = text.slice(0, mention.start) + insert + text.slice(end);
-    setText(next);
-    setMention(null);
-    const caret = mention.start + insert.length;
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(caret, caret);
-      }
-    });
-  }
-
   // Insert an emoji (unicode or `:shortcode:`) at the caret, preserving focus.
   function insertEmoji(emoji: string | Emoji) {
     const insert = typeof emoji === "string" ? emoji : `:${emoji.shortcode}:`;
-    const el = textareaRef.current;
-    if (!el) {
-      setText((t) => `${t}${insert}`);
-      return;
-    }
-    const start = el.selectionStart ?? text.length;
-    const end = el.selectionEnd ?? text.length;
-    const next = text.slice(0, start) + insert + text.slice(end);
-    setText(next);
-    setMention(null);
-    requestAnimationFrame(() => {
-      el.focus();
-      const caret = start + insert.length;
-      el.setSelectionRange(caret, caret);
-    });
+    if (editorRef.current) editorRef.current.insertText(insert);
+    else setText((t) => `${t}${insert}`);
   }
 
   async function send() {
     const value = text.trim();
     if (sending || !saved.ready || missingTitle) return;
     if (!value && files.length === 0) return;
-    setMention(null);
     setSending(true);
     setUpload(null);
     setSendError("");
@@ -252,94 +202,23 @@ export const ChannelComposer = memo(function ChannelComposer({
           {status}
         </div>
       )}
-      {isPost && <label htmlFor="forum-post-body" className="block font-medium">Body</label>}
+      {isPost && <div className="block font-medium">Body</div>}
       <div className={isPost
         ? "relative flex flex-wrap items-center gap-2 rounded-box border border-base-300 p-2"
         : "relative flex items-center gap-1 bg-base-200 rounded-lg px-4 max-sm:px-2"}>
         {!isPost && tools}
-        {mentionOpen && (
-          <ul
-            className="absolute left-0 right-0 bottom-full mb-1.5 z-50 max-h-65 overflow-y-auto p-1.5 list-none bg-base-200 border border-base-300 rounded-box shadow-lg"
-            role="listbox"
-          >
-            {mentionResults.map((c, i) => (
-              <li key={c.pubkey} role="option" aria-selected={i === activeIndex}>
-                <button
-                  type="button"
-                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-sm text-left ${
-                    i === activeIndex ? "bg-primary text-primary-content" : "hover:bg-base-300"
-                  }`}
-                  // Keep textarea focus so `onBlur`-free selection still works.
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => setMentionIndex(i)}
-                  onClick={() => insertMention(c)}
-                >
-                  {c.picture ? (
-                    <img className="w-6 h-6 rounded-full shrink-0 object-cover" src={c.picture} alt="" />
-                  ) : (
-                    <span
-                      className="w-6 h-6 rounded-full shrink-0 flex items-center justify-center text-[10px] font-semibold text-white uppercase"
-                      style={{ background: colorFor(c.pubkey) }}
-                    >
-                      {c.name.slice(0, 2).toUpperCase()}
-                    </span>
-                  )}
-                  <span className="truncate">{c.name}</span>
-                  {c.nickname && c.displayName && (
-                    <span className="truncate text-xs text-base-content/60">{c.displayName}</span>
-                  )}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <textarea
-          ref={textareaRef}
-          id={isPost ? "forum-post-body" : undefined}
-          disabled={!saved.ready || (isPost && sending)}
-          rows={isPost ? 8 : 1}
-          className={isPost ? "textarea w-full resize-y text-base" : "composer-textarea flex-1 min-w-0 bg-transparent border-0 outline-none resize-none py-3 max-h-50 leading-snug text-base-content"}
-          placeholder={isPost ? undefined : `Message ${channelPrivate ? "🔒" : "#"}${channelName ?? ""}`}
+        <MessageEditor
+          ref={editorRef}
+          community={community}
           value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            syncMention(e.target.value, e.target.selectionStart ?? e.target.value.length);
-          }}
-          onClick={(e) => syncMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
-          onKeyUp={(e) => {
-            // Track caret moves (arrows/home/end) so the menu opens/closes as the
-            // caret enters or leaves an @token — but don't fight menu-nav keys.
-            if (!mentionOpen && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key))
-              syncMention(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
-          }}
-          onKeyDown={(e) => {
-            if (mentionOpen) {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setMentionIndex((i) => (i + 1) % mentionResults.length);
-                return;
-              }
-              if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setMentionIndex((i) => (i - 1 + mentionResults.length) % mentionResults.length);
-                return;
-              }
-              if (e.key === "Enter" || e.key === "Tab") {
-                e.preventDefault();
-                insertMention(mentionResults[activeIndex]);
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setMention(null);
-                return;
-              }
-            }
-            if (!isPost && e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              send();
-            }
-          }}
+          onChange={setText}
+          disabled={!saved.ready || (isPost && sending)}
+          submitOnEnter={!isPost}
+          onSubmit={() => void send()}
+          ariaLabel={isPost ? "Body" : "Message"}
+          placeholder={isPost ? undefined : `Message ${channelPrivate ? "🔒" : "#"}${channelName ?? ""}`}
+          className={isPost ? "textarea w-full min-h-48 text-base" : "py-3 max-h-50 overflow-y-auto leading-snug text-base-content"}
+          wrapperClassName={isPost ? "w-full" : "flex-1"}
         />
         {isPost && tools}
         {!isPost && <button type="submit"
