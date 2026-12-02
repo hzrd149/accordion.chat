@@ -96,7 +96,7 @@ export function ForumPosts({
                     <span className="block break-words text-base font-semibold">{title}</span>
                     <span className="line-clamp-1 break-words text-base text-base-content/70">{message.edited ?? message.content}</span>
                     <span className="mt-1 flex flex-wrap items-center gap-x-2 text-base text-base-content/60">
-                      <UserName pubkey={message.author} />
+                      <UserName pubkey={message.author} community={community} />
                       <time dateTime={new Date(message.ms).toISOString()}>{formatTime(message.ms)}</time>
                     </span>
                   </span>

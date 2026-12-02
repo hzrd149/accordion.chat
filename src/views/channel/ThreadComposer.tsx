@@ -3,10 +3,11 @@ import { CornerDownRight, Loader2, Paperclip, Send, SmilePlus, X } from "lucide-
 import { UserName } from "../../components/User";
 import { EmojiPicker } from "../../components/EmojiPicker";
 import { dedupeEmojis, type Emoji } from "../../helpers/emoji";
-import type { ConcordChannelDraft, Drafts, Media } from "@applesauce/concord";
+import type { ConcordChannelDraft, ConcordCommunity, Drafts, Media } from "@applesauce/concord";
 import { useChannelDraft } from "../../hooks/use-channel-draft";
 
 export function ThreadComposer({
+  community,
   draft,
   replyingTo,
   fullPage,
@@ -14,6 +15,7 @@ export function ThreadComposer({
   onClear,
   onSend,
 }: {
+  community: ConcordCommunity;
   draft: ConcordChannelDraft;
   replyingTo: string | null;
   fullPage: boolean;
@@ -93,7 +95,7 @@ export function ThreadComposer({
           <span className="flex items-center gap-1 min-w-0">
             <CornerDownRight size={12} className="shrink-0" />
             <span className="truncate">
-              Replying to <UserName pubkey={replyingTo} />
+              Replying to <UserName pubkey={replyingTo} community={community} />
             </span>
           </span>
           <button className={fullPage ? "btn btn-ghost text-base shrink-0" : "btn btn-ghost btn-xs btn-circle shrink-0"} title="Reply to the thread instead" onClick={onClear}>

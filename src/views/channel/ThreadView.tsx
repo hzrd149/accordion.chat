@@ -67,6 +67,7 @@ export function ThreadView({
   const composer = canWrite && community?.getChannel(channelId) && (
     <ThreadComposer
       key={parent.id}
+      community={community}
       draft={community.getChannel(channelId)!.draft(parent.id)}
       fullPage={fullPage}
       replyingTo={replyParent?.author ?? null}
@@ -101,7 +102,7 @@ export function ThreadView({
             <div className="min-w-0 flex-1">
               <div className="flex items-baseline gap-2 flex-wrap">
                 <span className="font-semibold" style={{ color: colorFor(root.author) }}>
-                  <UserName pubkey={root.author} />
+                  <UserName pubkey={root.author} community={community} />
                 </span>
                 <span className={fullPage ? "text-base text-base-content/60" : "text-[11px] text-base-content/60"}>{formatTime(root.ms)}</span>
               </div>
@@ -148,13 +149,13 @@ export function ThreadView({
                       <CornerDownRight size={11} className="shrink-0" />
                       <span className="shrink-0">replying to</span>
                       <span className="font-medium truncate" style={{ color: colorFor(parentComment.author) }}>
-                        <UserName pubkey={parentComment.author} />
+                        <UserName pubkey={parentComment.author} community={community} />
                       </span>
                     </div>
                   )}
                   <div className="flex items-baseline gap-2 flex-wrap">
                     <span className={fullPage ? "font-semibold" : "font-semibold text-sm"} style={{ color: colorFor(comment.author) }}>
-                      <UserName pubkey={comment.author} />
+                      <UserName pubkey={comment.author} community={community} />
                     </span>
                     <span className={fullPage ? "text-base text-base-content/60" : "text-[11px] text-base-content/60"}>{fullPage ? formatTime(comment.ms) : clockTime(comment.ms)}</span>
                   </div>
