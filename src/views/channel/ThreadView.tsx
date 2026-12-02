@@ -14,7 +14,7 @@ import type { ChatMessage } from "../../chat/fold";
 import { displaySubject, getSubject } from "@applesauce/concord/helpers";
 import { kinds } from "nostr-tools";
 import { ThreadComposer } from "./ThreadComposer";
-import { ForumVotes } from "../../components/ForumVotes";
+import { ForumReactions } from "../../components/ForumReactions";
 
 /** NIP-22 comment kind — the app's thread replies (rooted on chat messages). */
 const COMMENT_KIND = 1111;
@@ -113,7 +113,7 @@ export function ThreadView({
                   {!fullPage && subject !== undefined && <h3 className="break-words font-semibold">{displaySubject(subject)}</h3>}
                   <MessageContent community={community} channelId={channelId} text={root.edited ?? root.content} attachments={root.attachments} emojiTags={root.emojiTags} />
                   {fullPage && <div className="mt-2">
-                    <ForumVotes message={root} community={community} channelId={channelId} canWrite={canWrite} />
+                    <ForumReactions message={root} community={community} channelId={channelId} canWrite={canWrite} favorites={favorites} />
                   </div>}
                 </>
               )}
@@ -165,7 +165,7 @@ export function ThreadView({
                     <MessageContent community={community} channelId={channelId} text={comment.content} attachments={comment.attachments} emojiTags={comment.emojiTags} />
                   )}
                   {fullPage && !comment.deleted && <div className="mt-1 flex flex-wrap items-center gap-2">
-                    <ForumVotes message={comment} community={community} channelId={channelId} canWrite={canWrite} />
+                    <ForumReactions message={comment} community={community} channelId={channelId} canWrite={canWrite} favorites={favorites} />
                     {canWrite && <button className="btn btn-ghost text-base text-base-content/60"
                       onClick={() => setReplyParent({ id: comment.id, author: comment.author, kind: COMMENT_KIND })}>
                       <Reply size={14} /> Reply

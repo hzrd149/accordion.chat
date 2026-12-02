@@ -5,13 +5,15 @@ import type { ChatMessage } from "../chat/fold";
 import { formatTime } from "../helpers/util";
 import { UserName } from "./User";
 import type { ConcordCommunity } from "@applesauce/concord";
-import { ForumVotes } from "./ForumVotes";
+import { ForumReactions } from "./ForumReactions";
+import type { Emoji } from "../helpers/emoji";
 
 export function ForumPosts({
   messages,
   community,
   channelId,
   canWrite,
+  favorites,
   onOpenThread,
   hidden,
   loading = false,
@@ -24,6 +26,7 @@ export function ForumPosts({
   community: ConcordCommunity | undefined;
   channelId: string;
   canWrite: boolean;
+  favorites: Emoji[];
   hidden: boolean;
   onOpenThread: (id: string) => void;
   loading?: boolean;
@@ -105,7 +108,7 @@ export function ForumPosts({
                     {message.threadReplyCount} {message.threadReplyCount === 1 ? "reply" : "replies"}
                   </span>
                 </button>
-                <ForumVotes message={message} community={community} channelId={channelId} canWrite={canWrite} />
+                <ForumReactions message={message} community={community} channelId={channelId} canWrite={canWrite} favorites={favorites} />
               </li>
             ))}
           </ul>

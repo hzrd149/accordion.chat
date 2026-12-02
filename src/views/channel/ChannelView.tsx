@@ -274,7 +274,7 @@ export function ChannelView({
       )}
       {isForum && channelAccessible && (!showTimeline || postId) && (
         <ForumPosts messages={messages} onOpenThread={navigateToPost} hidden={Boolean(postId) || (composingPost && canWrite)}
-          community={community} channelId={channelId} canWrite={canWrite}
+          community={community} channelId={channelId} canWrite={canWrite} favorites={favorites}
           loading={feed.loading} localEnd={feed.localEnd} error={feed.error} onLoadOlder={feed.loadOlder} onRetry={feed.retry} />
       )}
       {postId ? (

@@ -12,12 +12,14 @@ export function EmojiPicker({
   onClose,
   align = "left",
   direction = "down",
+  regularSize = false,
 }: {
   favorites: Emoji[];
   onPick: (reaction: string | Emoji) => void;
   onClose: () => void;
   align?: "left" | "right";
   direction?: "up" | "down";
+  regularSize?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
 
@@ -44,17 +46,17 @@ export function EmojiPicker({
   return (
     <div
       ref={ref}
-      className={`absolute ${direction === "up" ? "bottom-full mb-1.5" : "top-full mt-1.5"} z-50 w-58 max-w-[calc(100vw-1rem)] max-h-65 overflow-y-auto p-2 bg-base-200 border border-base-300 rounded-box shadow-lg ${
+      className={`absolute ${direction === "up" ? "bottom-full mb-1.5" : "top-full mt-1.5"} z-50 ${regularSize ? "w-64" : "w-58"} max-w-[calc(100vw-1rem)] max-h-65 overflow-y-auto p-2 bg-base-200 border border-base-300 rounded-box shadow-lg ${
         align === "right" ? "right-0" : "left-0"
       }`}
       role="menu"
     >
-      <div className="grid grid-cols-6 gap-0.5">
+      <div className={`grid ${regularSize ? "grid-cols-4" : "grid-cols-6"} gap-0.5`}>
         {DEFAULT_REACTIONS.map((e) => (
           <button
             type="button"
             key={e}
-            className="btn btn-ghost btn-sm p-0 h-auto min-h-0 aspect-square text-xl leading-none"
+            className={regularSize ? "btn btn-ghost text-base" : "btn btn-ghost btn-sm p-0 h-auto min-h-0 aspect-square text-xl leading-none"}
             onClick={() => pick(e)}
             title={e}
           >
@@ -64,13 +66,13 @@ export function EmojiPicker({
       </div>
       {favorites.length > 0 && (
         <>
-          <div className="mt-2 mb-1 mx-0.5 text-[11px] uppercase tracking-wide text-base-content/60">Favorites</div>
-          <div className="grid grid-cols-6 gap-0.5">
+          <div className={`mt-2 mb-1 mx-0.5 text-base-content/60 ${regularSize ? "text-base" : "text-[11px] uppercase tracking-wide"}`}>Favorites</div>
+          <div className={`grid ${regularSize ? "grid-cols-4" : "grid-cols-6"} gap-0.5`}>
             {favorites.map((e) => (
               <button
                 type="button"
                 key={e.shortcode}
-                className="btn btn-ghost btn-sm p-0 h-auto min-h-0 aspect-square text-xl leading-none"
+                className={regularSize ? "btn btn-ghost text-base" : "btn btn-ghost btn-sm p-0 h-auto min-h-0 aspect-square text-xl leading-none"}
                 onClick={() => pick(e)}
                 title={`:${e.shortcode}:`}
               >
