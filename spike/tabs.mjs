@@ -58,6 +58,22 @@ await notice(page2);
 assert(!(await page2.evaluate(() => !!window.__accordionTest)), "tab 2 did not load the app");
 log("2 tab2 blocked", true);
 
+// Reloading the active tab keeps it active; the waiting tab stays blocked.
+await page1.reload();
+try { await driver(page1); }
+catch (error) {
+  const state = async (page) => page.evaluate(async () => ({
+    text: document.body.innerText.slice(0, 60), tabId: sessionStorage.getItem("accordion:tab-id"),
+    handoff: localStorage.getItem("accordion:active-tab:handoff"), locks: await navigator.locks.query(), driver: !!window.__accordionTest,
+  }));
+  console.log("tab1", JSON.stringify(await state(page1)));
+  console.log("tab2", JSON.stringify(await state(page2)));
+  throw error;
+}
+await page2.waitForTimeout(12_000);
+assert(!(await page2.evaluate(() => !!window.__accordionTest)), "tab 2 still blocked after tab 1 reloaded");
+log("2b tab1 kept the active role across reload", true);
+
 // Use here: tab 1 shuts down and reloads into the notice; tab 2 boots on the preserved URL. No relay: SQLite only.
 relayBlocked = true;
 const started = Date.now();

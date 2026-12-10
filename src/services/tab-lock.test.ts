@@ -143,7 +143,7 @@ describe("single-tab lock", () => {
     storage.setItem("accordion:active-tab:handoff", JSON.stringify({ to: "gone", id: "h1", at: 0 }));
     let closeTab!: () => void;
     void locks.request("accordion:active-tab", {}, () => new Promise<void>((resolve) => { closeTab = resolve; }));
-    const c = createTabLock({ locks, channel, storage, id: "c", now: () => time, shutdown: async () => {} });
+    const c = createTabLock({ locks, channel, storage, id: "c", now: () => time, passGraceMs: 0, shutdown: async () => {} });
     const ready = c.start();
     await settle();
     closeTab();
@@ -152,6 +152,45 @@ describe("single-tab lock", () => {
     // A stale target from long ago is ignored outright.
     time = 60_000;
     expect(storage.getItem("accordion:active-tab:handoff")).toBeNull();
+  });
+
+  it("keeps the active role across a reload of the active tab", async () => {
+    const locks = fakeLocks(), channel = fakeBus(), storage = fakeStorage();
+    let unload!: () => void;
+    // The first life of tab "a": it holds the lock and announces its reload while unloading.
+    const first = createTabLock({ locks, channel, storage, id: "a", shutdown: async () => {} });
+    void locks.request("accordion:active-tab", {}, () => new Promise<void>((resolve) => { unload = resolve; }));
+    const b = createTabLock({ locks, channel, storage, id: "b", passGraceMs: 2000, shutdown: async () => {} });
+    void b.start();
+    await settle();
+    first.state$.next("active");
+    first.pageHide();
+    unload();
+    await settle();
+    // The reloaded page has the same tab id and reclaims the lock before the waiter's grace period ends.
+    const reloaded = createTabLock({ locks, channel, storage, id: "a", shutdown: async () => {} });
+    await reloaded.start();
+    expect(reloaded.state$.value).toBe("active");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(b.state$.value).toBe("blocked");
+  });
+
+  it("takes over at once on Use here while waiting out a closed tab's grace period", async () => {
+    const locks = fakeLocks(), channel = fakeBus(), storage = fakeStorage();
+    let close!: () => void;
+    const first = createTabLock({ locks, channel, storage, id: "a", shutdown: async () => {} });
+    void locks.request("accordion:active-tab", {}, () => new Promise<void>((resolve) => { close = resolve; }));
+    const b = createTabLock({ locks, channel, storage, id: "b", passGraceMs: 60_000, shutdown: async () => {} });
+    const ready = b.start();
+    await settle();
+    first.state$.next("active");
+    first.pageHide();
+    close();
+    await settle();
+    expect(b.state$.value).toBe("blocked");
+    b.useHere();
+    await ready;
+    expect(b.state$.value).toBe("active");
   });
 
   it("runs unguarded without Web Locks", async () => {

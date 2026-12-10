@@ -2,8 +2,10 @@
  * Single active tab. The app boots only while it holds the `accordion:active-tab` Web Lock, so two tabs never open
  * account, Concord, DM, IndexedDB or SQLite storage at the same time.
  *
- * - A tab that finds the lock held shows a notice and queues for the lock. It boots as soon as it is granted: when
- *   the active tab closes (the browser releases its lock), the first waiting tab takes over automatically.
+ * - A tab that finds the lock held shows a notice and queues for the lock. It boots once it is granted: when the
+ *   active tab closes, the first waiting tab takes over automatically. The unloading active tab marks itself as the
+ *   hand-over target, so a reload keeps its role; after a close, waiters take over after a grace period (or at once
+ *   on "Use here").
  * - "Use here" asks the active tab over BroadcastChannel to hand over. The active tab records who the hand-over is
  *   for (localStorage, readable synchronously by every tab), shuts its storage down cleanly, and only then releases
  *   the lock. Another waiter granted the lock first passes it on once, so the requesting tab wins.
@@ -31,6 +33,8 @@ export interface TabLockOptions {
   id?: string;
   name?: string;
   now?: () => number;
+  /** How long a waiter that passed the lock on waits for the hand-over target before queueing again. */
+  passGraceMs?: number;
   /** Closes every account, client and storage resource; awaited before the lock is released. */
   shutdown: () => Promise<void>;
 }
@@ -69,23 +73,45 @@ export function createTabLock(options: TabLockOptions) {
     granted();
   });
 
+  /** Wait in line again once the hand-over's target claimed the lock, or after a grace period if it never does. */
+  let requeueNow: (() => void) | undefined;
+  const requeueAfter = (handoff: Handoff) => {
+    const deadline = now() + (options.passGraceMs ?? 10_000);
+    let timer: ReturnType<typeof setTimeout>;
+    const requeue = () => {
+      clearTimeout(timer);
+      requeueNow = undefined;
+      queue();
+    };
+    const check = () => {
+      if (readHandoff()?.id !== handoff.id || now() >= deadline) requeue();
+      else timer = setTimeout(check, 100);
+    };
+    requeueNow = requeue;
+    timer = setTimeout(check, 100);
+  };
+
   const queue = () => {
     void options.locks!.request(name, {}, () => {
-      // The hand-over is meant for another waiting tab: pass the lock on once and wait again.
+      // The hand-over is meant for another tab (a waiter that asked, or the active tab reloading): pass once.
       const handoff = readHandoff();
       if (handoff && handoff.to !== id && !passed.has(handoff.id)) {
         passed.add(handoff.id);
-        queue();
+        requeueAfter(handoff);
         return undefined;
       }
       return hold();
     });
   };
 
+  const writeHandoff = (to: string) => {
+    try { storage?.setItem(handoffKey, JSON.stringify({ to, id: crypto.randomUUID(), at: now() } satisfies Handoff)); }
+    catch { /* Without it the first waiter wins, which is still a single tab. */ }
+  };
+
   async function yieldTo(from: string) {
     state$.next("yielding");
-    try { storage?.setItem(handoffKey, JSON.stringify({ to: from, id: crypto.randomUUID(), at: now() } satisfies Handoff)); }
-    catch { /* Without it the first waiter wins, which is still a single tab. */ }
+    writeHandoff(from);
     try { await options.shutdown(); }
     catch (error) { console.warn("Storage did not shut down cleanly before handing over", error); }
     const done = release;
@@ -121,18 +147,43 @@ export function createTabLock(options: TabLockOptions) {
     },
     /** Asks the active tab to shut down and hand over; this tab boots once it is granted the lock. */
     useHere() {
-      if (state$.value === "blocked") channel?.postMessage({ type: "take", from: id });
+      if (state$.value !== "blocked") return;
+      // Waiting out another tab's reload grace: the user chose this tab, so stand in line right away.
+      if (requeueNow) requeueNow();
+      else channel?.postMessage({ type: "take", from: id });
+    },
+    /**
+     * The page is unloading. If it is a reload, the same tab id (kept in sessionStorage) comes back and reclaims the
+     * active role; waiters hold off for the grace period. If the tab closed, the first waiter takes over after it.
+     */
+    pageHide() {
+      if (state$.value === "active") writeHandoff(id);
     },
   };
 }
 
 export function browserTabLock(shutdown: () => Promise<void>) {
   let storage: HandoffStorage | undefined;
-  try { storage = globalThis.localStorage; } catch { storage = undefined; }
-  return createTabLock({
+  let id: string | undefined;
+  const idKey = "accordion:tab-id";
+  try {
+    storage = globalThis.localStorage;
+    // sessionStorage survives a reload of this tab only. The id is written just while unloading, so a duplicated
+    // tab (which copies sessionStorage) never shares a live tab's id.
+    id = sessionStorage.getItem(idKey) ?? undefined;
+    sessionStorage.removeItem(idKey);
+  } catch { /* Storage may be unavailable; fall back to a fresh id. */ }
+  const lock = createTabLock({
     locks: typeof navigator !== "undefined" ? navigator.locks as unknown as { request: LockRequest } | undefined : undefined,
     channel: (name) => typeof BroadcastChannel === "function" ? new BroadcastChannel(name) as unknown as ChannelLike : undefined,
-    storage,
-    shutdown,
+    storage, id, shutdown,
   });
+  const unloading = () => {
+    lock.pageHide();
+    try { sessionStorage.setItem(idKey, lock.id); } catch { /* A reload then starts as a new tab. */ }
+  };
+  // Firefox can release the lock before `pagehide` fires, so also mark the hand-over at `beforeunload`.
+  addEventListener("beforeunload", unloading);
+  addEventListener("pagehide", unloading);
+  return lock;
 }
