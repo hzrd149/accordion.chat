@@ -1,16 +1,19 @@
 import { Envelopes } from "@applesauce/concord";
 import type { ConcordCommunity, DecodedEvent, Rumor } from "@applesauce/concord";
-import { createSqliteEnvelopeDatabaseFactory, sqliteEnvelopesEnabled } from "./sqlite/envelopes";
+import { createSqliteEnvelopeDatabaseFactory } from "./sqlite/envelopes";
+import type { EnvelopeBackend } from "./envelope-backend";
 import { auditTime, BehaviorSubject, catchError, defer, distinctUntilChanged, EMPTY, from, map, merge, startWith, switchMap, takeUntil } from "rxjs";
 
 type Database = Envelopes.ConcordEnvelopeDatabase;
 const databases = new BehaviorSubject<ReadonlyMap<string, Database>>(new Map());
 const key = (account: string, community: string) => JSON.stringify([account, community]);
 
-/** Track SDK-owned connections for read-only developer inspection, not message rendering. */
-export function createConcordEnvelopeFactory() {
-  // Spike switch: SQLite WASM (opfs-sahpool) through the SDK's public SQLite seam; IndexedDB remains the default.
-  const create = sqliteEnvelopesEnabled()
+/**
+ * The session's envelope factory (SQLite or IndexedDB, chosen once at startup). Tracks SDK-owned connections for
+ * read-only developer inspection, which reads either backend through the same public database interface.
+ */
+export function createConcordEnvelopeFactory(backend: EnvelopeBackend) {
+  const create = backend === "sqlite"
     ? createSqliteEnvelopeDatabaseFactory()
     : Envelopes.createIndexedDBEnvelopeDatabaseFactory();
   const owned = new Map<string, Database>();

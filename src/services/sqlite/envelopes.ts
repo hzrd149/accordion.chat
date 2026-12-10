@@ -1,19 +1,16 @@
 /**
- * Spike: Concord envelope history on SQLite WASM (`opfs-sahpool`) through the SDK's public SQLite seam.
- * Enable with `localStorage['accordion:sqlite'] = '1'` (or `VITE_ACCORDION_SQLITE=1`); IndexedDB stays the default.
+ * Concord envelope history on SQLite WASM (`opfs-sahpool`) through the SDK's public SQLite seam. One worker owns every
+ * connection; one database file per account and community.
  */
 import { Envelopes } from "@applesauce/concord";
-import type { SqliteRequest, SqliteResponse, SqliteValue } from "./protocol";
+import type { SqliteFileEntry, SqliteRequest, SqliteResponse, SqliteValue } from "./protocol";
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
-export function sqliteEnvelopesEnabled(): boolean {
-  if (import.meta.env.VITE_ACCORDION_SQLITE === "1") return true;
-  try {
-    return globalThis.localStorage?.getItem("accordion:sqlite") === "1";
-  } catch {
-    return false;
-  }
+export interface SqliteInitResult {
+  journalMode: string;
+  capacity: number;
+  files: number;
 }
 
 class SqliteWorkerClient {
@@ -30,6 +27,22 @@ class SqliteWorkerClient {
     });
   }
 
+  get started() {
+    return !!this.worker;
+  }
+
+  /** Ends the worker; pending requests reject. Only after `shutdown`, or when the worker is unusable. */
+  terminate(reason = "SQLite worker stopped") {
+    this.worker?.terminate();
+    this.worker = undefined;
+    this.fail(new Error(reason));
+  }
+
+  private fail(error: Error) {
+    for (const waiter of this.pending.values()) waiter.reject(error);
+    this.pending.clear();
+  }
+
   private start(): Worker {
     const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module", name: "accordion-sqlite" });
     worker.onmessage = (event: MessageEvent<SqliteResponse>) => {
@@ -40,11 +53,7 @@ class SqliteWorkerClient {
       if (response.ok) waiter.resolve(response.result);
       else waiter.reject(Object.assign(new Error(response.error), { resultCode: response.code }));
     };
-    worker.onerror = (event) => {
-      const error = new Error(`SQLite worker failed: ${event.message}`);
-      for (const waiter of this.pending.values()) waiter.reject(error);
-      this.pending.clear();
-    };
+    worker.onerror = (event) => this.fail(new Error(`SQLite worker failed: ${event.message}`));
     return worker;
   }
 }
@@ -52,29 +61,53 @@ class SqliteWorkerClient {
 let shared: SqliteWorkerClient | undefined;
 export const sqliteWorker = () => shared ??= new SqliteWorkerClient();
 
-async function fileName(accountPubkey: string, communityId: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([accountPubkey, communityId])));
-  const hex = [...new Uint8Array(digest).slice(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `/envelopes-${hex}.sqlite3`;
+/** Installs the VFS and proves a write and read back; rejects when OPFS or the pool is unavailable. */
+export async function initSqlite(): Promise<SqliteInitResult> {
+  return await sqliteWorker().request({ type: "init" }) as SqliteInitResult;
 }
 
+/** Closes every connection (checkpointing WAL), releases the access handles and stops the worker. */
+export async function shutdownSqlite(timeoutMs = 5000): Promise<void> {
+  const worker = shared;
+  if (!worker?.started) return;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("SQLite shutdown timed out")), timeoutMs);
+      worker.request({ type: "shutdown" }).then(() => resolve(), reject).finally(() => clearTimeout(timer));
+    });
+  } finally {
+    // Termination without a clean shutdown is crash-equivalent, which the WAL recovers from on the next open.
+    worker.terminate("SQLite storage was shut down");
+  }
+}
+
+/** Account-scoped folder: erasure deletes everything below it. */
+export const accountPrefix = (accountPubkey: string) => `/envelopes/${encodeURIComponent(accountPubkey)}/`;
+export const envelopeFileName = (accountPubkey: string, communityId: string) =>
+  `${accountPrefix(accountPubkey)}${encodeURIComponent(communityId)}.sqlite3`;
+export function communityFromFileName(accountPubkey: string, name: string): string | undefined {
+  const prefix = accountPrefix(accountPubkey);
+  if (!name.startsWith(prefix) || !name.endsWith(".sqlite3")) return undefined;
+  try { return decodeURIComponent(name.slice(prefix.length, -".sqlite3".length)); } catch { return undefined; }
+}
+
+export const listSqliteFiles = async (prefix: string) =>
+  await sqliteWorker().request({ type: "list", prefix }) as SqliteFileEntry[];
+export const unlinkSqliteFiles = async (prefix: string, names?: string[]) =>
+  await sqliteWorker().request({ type: "unlink", prefix, names }) as { removed: string[]; busy: string[] };
+
 /**
- * One worker-hosted connection per account/community file. Each `execute` is one postMessage round trip; the
- * worker processes a connection's statements in order, which is all the SDK's transaction lane needs.
+ * A worker-hosted connection to one account/community file. The worker shares one physical connection per file
+ * between handles; each `execute` is one postMessage round trip, processed in order.
  */
-export async function openSqliteEnvelopeConnection(accountPubkey: string, communityId: string) {
+export async function openSqliteEnvelopeConnection(name: string, pragmas?: string) {
   const worker = sqliteWorker();
-  const handle = await worker.request({
-    type: "open",
-    name: await fileName(accountPubkey, communityId),
-    // Benchmark hook only: `?pragmas=` on the bench page overrides the connection pragmas.
-    pragmas: new URLSearchParams(globalThis.location?.search).get("pragmas") ?? undefined,
-  }) as number;
+  const handle = await worker.request({ type: "open", name, pragmas }) as number;
   let closed = false;
   return {
     execute: (sql: string, params: SqliteValue[] = []) => closed
       ? Promise.reject(new Error("SQLite connection is closed"))
-      : worker.request({ type: "exec", db: handle, sql, params }) as Promise<unknown[]>,
+      : worker.request({ type: "exec", db: handle, sql, params }) as Promise<Record<string, unknown>[]>,
     close: async () => {
       if (closed) return;
       closed = true;
@@ -84,13 +117,14 @@ export async function openSqliteEnvelopeConnection(accountPubkey: string, commun
 }
 
 /** Factory with the IndexedDB factory's ownership semantics: closing the SDK adapter closes its connection. */
-export function createSqliteEnvelopeDatabaseFactory(): Envelopes.ConcordEnvelopeDatabaseFactory {
+export function createSqliteEnvelopeDatabaseFactory(pragmas?: string): Envelopes.ConcordEnvelopeDatabaseFactory {
   return (accountPubkey, communityId) => {
     let connection: ReturnType<typeof openSqliteEnvelopeConnection> | undefined;
-    const open = () => connection ??= openSqliteEnvelopeConnection(accountPubkey, communityId);
+    const open = () => connection ??= openSqliteEnvelopeConnection(envelopeFileName(accountPubkey, communityId), pragmas);
     return new class extends Envelopes.SqliteEnvelopeDatabase {
       private closing?: Promise<void>;
       override close(): Promise<void> {
+        // The SDK adapter does not close its driver; release our handle once its transactions drained.
         return this.closing ??= super.close().then(async () => {
           await (await connection?.catch(() => undefined))?.close();
         });

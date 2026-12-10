@@ -1,5 +1,5 @@
 // SQLite-only diagnosis: worker exec time vs round trips, across pragma sets.
-import { chromium } from "/home/robert/Projects/accordion/.claude/worktrees/agent-ac1067a9caa5998b0/node_modules/.pnpm/playwright@1.65.2/node_modules/playwright/index.mjs";
+import { chromium } from "@playwright/test";
 const base = process.argv[2];
 const sets = process.argv[3] ? [process.argv[3]] : [
   "PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY;",

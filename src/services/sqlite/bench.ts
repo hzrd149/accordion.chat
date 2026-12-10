@@ -9,7 +9,7 @@ type Envelope = Parameters<Database["put"]>[0][number];
 function factory(kind: Kind): Envelopes.ConcordEnvelopeDatabaseFactory {
   if (kind === "memory") return Envelopes.createMemoryEnvelopeDatabaseFactory();
   if (kind === "indexeddb") return Envelopes.createIndexedDBEnvelopeDatabaseFactory({ prefix: "bench" });
-  return createSqliteEnvelopeDatabaseFactory();
+  return createSqliteEnvelopeDatabaseFactory(new URLSearchParams(location.search).get("pragmas") ?? undefined);
 }
 
 const hex = (n: number, width = 64) => n.toString(16).padStart(width, "0");
@@ -79,7 +79,7 @@ export async function runBench(kind: Kind, n = 10_000, batch = 100, channels = 1
 
 /** Bare postMessage round trip: sequential `SELECT 1` statements on an open connection. */
 export async function roundTrips(count = 2000) {
-  const connection = await openSqliteEnvelopeConnection("rt", `rt-${Date.now()}`);
+  const connection = await openSqliteEnvelopeConnection(`/bench/rt-${Date.now()}.sqlite3`);
   const start = performance.now();
   for (let i = 0; i < count; i++) await connection.execute("SELECT 1");
   const perUs = Math.round((performance.now() - start) * 1000 / count);
@@ -87,4 +87,36 @@ export async function roundTrips(count = 2000) {
   return perUs;
 }
 
-Object.assign(globalThis, { runBench, roundTrips, sqliteProbe: () => sqliteWorker().request({ type: "probe" }), sqliteInfo: () => sqliteWorker().request({ type: "info" }) });
+/** Crash test: commit transactions forever on the production pragmas until the browser is killed. */
+async function crashWriter(name = "/bench/crash.sqlite3") {
+  const connection = await openSqliteEnvelopeConnection(name);
+  await connection.execute("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, batch INTEGER, body TEXT)");
+  await connection.execute("CREATE INDEX IF NOT EXISTS t_batch ON t (batch)");
+  let batch = Number((await connection.execute("SELECT max(batch) AS b FROM t"))[0]?.b ?? 0);
+  const body = "y".repeat(1500);
+  (globalThis as { crashBatches?: number }).crashBatches = 0;
+  void (async () => {
+    for (;;) {
+      batch++;
+      await connection.execute("BEGIN IMMEDIATE");
+      for (let i = 0; i < 40; i++) await connection.execute("INSERT INTO t (batch, body) VALUES (?, ?)", [batch, body]);
+      // Churn: delete an old batch so pages are rewritten, not only appended.
+      await connection.execute("DELETE FROM t WHERE batch = ?", [batch - 20]);
+      await connection.execute("COMMIT");
+      (globalThis as { crashBatches?: number }).crashBatches!++;
+    }
+  })();
+}
+
+/** After a crash: integrity check plus whole-batch atomicity (every batch has 0 or 40 rows). */
+async function crashCheck(name = "/bench/crash.sqlite3") {
+  const connection = await openSqliteEnvelopeConnection(name);
+  await connection.execute("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, batch INTEGER, body TEXT)");
+  const integrity = (await connection.execute("PRAGMA integrity_check")).map((row) => Object.values(row)[0]);
+  const partial = await connection.execute("SELECT batch, count(*) AS n FROM t GROUP BY batch HAVING n != 40");
+  const [{ rows, batches }] = await connection.execute("SELECT count(*) AS rows, count(DISTINCT batch) AS batches FROM t") as { rows: number; batches: number }[];
+  await connection.close();
+  return { integrity, partial: partial.length, rows, batches };
+}
+
+Object.assign(globalThis, { runBench, roundTrips, crashWriter, crashCheck,sqliteProbe: () => sqliteWorker().request({ type: "probe" }), sqliteInfo: () => sqliteWorker().request({ type: "info" }) });

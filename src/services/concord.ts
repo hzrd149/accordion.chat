@@ -13,6 +13,9 @@ import { observeConcordSync } from "./concord-sync-activity";
 import { registerAccountResource } from "./account-lifecycle";
 import { attachMediaGc, createMediaTransport, retireLegacyImageCache } from "./concord-media";
 import { createConcordEnvelopeFactory } from "./concord-envelopes";
+import { selectEnvelopeBackend } from "./envelope-backend";
+import type { EnvelopeBackend } from "./envelope-backend";
+import { attachEnvelopeFileMaintenance, resumeSqliteErasures } from "./sqlite/maintenance";
 
 export interface ConcordState {
   client: ConcordClient | null;
@@ -65,20 +68,20 @@ function startSession(owner: Session) {
   }, 100);
 }
 
-function retireSession() {
+/** Resolves once the retired session's community writes settled and its storage closed. */
+function retireSession(): Promise<void> {
   const owner = session;
   session = undefined;
   state.next(emptyState());
-  if (owner) {
-    try { owner.retire(); }
-    catch (error) { console.warn("Could not dispose community client", error); }
-    finally {
-      void owner.close().catch((error: unknown) => console.warn("Could not close community storage", error));
-    }
-  }
+  if (!owner) return Promise.resolve();
+  try { owner.retire(); }
+  catch (error) { console.warn("Could not dispose community client", error); }
+  const closed = owner.close();
+  closed.catch((error: unknown) => console.warn("Could not close community storage", error));
+  return closed;
 }
 
-function openSession(account: NonNullable<typeof accounts.active>) {
+function openSession(account: NonNullable<typeof accounts.active>, backend: EnvelopeBackend) {
   const stores: Array<{ close(): Promise<unknown> }> = [];
   const detach = new Subscription();
   let client: ConcordClient | undefined;
@@ -117,7 +120,7 @@ function openSession(account: NonNullable<typeof accounts.active>) {
     close = registerAccountResource(account.pubkey, async () => {
       try { dispose(); } finally { await closeStores(); }
     });
-    const envelopes = createConcordEnvelopeFactory();
+    const envelopes = createConcordEnvelopeFactory(backend);
     detach.add(() => envelopes.dispose());
     const drafts = Drafts.createIndexedDBDraftStore();
     stores.push(drafts);
@@ -148,6 +151,7 @@ function openSession(account: NonNullable<typeof accounts.active>) {
     detach.add(observeConcordSync(client));
     detach.add(client.schedulePurge());
     detach.add(attachMediaGc(client, account.pubkey));
+    if (backend === "sqlite") detach.add(attachEnvelopeFileMaintenance(client, account.pubkey));
     startSession(owner);
   } catch (error) {
     session = undefined;
@@ -162,21 +166,34 @@ function openSession(account: NonNullable<typeof accounts.active>) {
 export function startConcord() {
   if (subscription) return;
   void retireLegacyImageCache().catch((error: unknown) => console.warn("Could not retire legacy image cache", error));
-  subscription = accounts.active$.pipe(distinctUntilChanged()).subscribe((account) => {
-    retireSession();
-    if (account) openSession(account);
+  const started = new Subscription();
+  subscription = started;
+  // The envelope backend is chosen once, before any community storage opens.
+  void selectEnvelopeBackend().then(async (choice) => {
+    if (choice.backend === "sqlite") {
+      await resumeSqliteErasures().catch((error: unknown) => console.warn("Could not finish SQLite erasure", error));
+    }
+    if (started.closed) return;
+    backend = choice.backend;
+    started.add(accounts.active$.pipe(distinctUntilChanged()).subscribe((account) => {
+      void retireSession();
+      if (account) openSession(account, choice.backend);
+    }));
   });
 }
 
-export function stopConcord() {
+/** Resolves once the active session's writes settled and its storage closed. */
+export function stopConcord(): Promise<void> {
   subscription?.unsubscribe();
   subscription = undefined;
-  retireSession();
+  return retireSession();
 }
+
+let backend: EnvelopeBackend | undefined;
 
 export function retryConcord() {
   if (session) startSession(session);
-  else if (subscription && accounts.active) openSession(accounts.active);
+  else if (subscription && backend && accounts.active) openSession(accounts.active, backend);
 }
 
 export async function syncCommunityKeys() {

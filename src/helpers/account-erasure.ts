@@ -2,6 +2,7 @@ import { Media } from "@applesauce/concord";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { retireLegacyImageCache } from "../services/concord-media";
+import { eraseSqliteEnvelopes } from "../services/sqlite/maintenance";
 
 export interface ErasureOptions {
   indexedDB?: IDBFactory;
@@ -115,6 +116,8 @@ export async function eraseAccountData(pubkey: string, options: ErasureOptions =
   if (factory === globalThis.indexedDB) {
     steps.push(
       () => Media.createIndexedDBMediaStoreFactory(pubkey).deleteAll(),
+      // SQLite (OPFS) envelope history; completes at the next SQLite start if the pool is unavailable now.
+      () => eraseSqliteEnvelopes(pubkey),
     );
   } else {
     steps.push(...names.filter((name) => {

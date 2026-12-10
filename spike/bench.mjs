@@ -1,5 +1,5 @@
 // Drive sqlite-bench.html in Chromium: benchmark, then two-tab sahpool behaviour.
-import { chromium } from "/home/robert/Projects/accordion/.claude/worktrees/agent-ac1067a9caa5998b0/node_modules/.pnpm/playwright@1.65.2/node_modules/playwright/index.mjs";
+import { chromium } from "@playwright/test";
 
 const url = process.argv[2];
 const n = Number(process.argv[3] ?? 10000);

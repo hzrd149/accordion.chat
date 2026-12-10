@@ -22,6 +22,7 @@ import { useTheme } from "../hooks/use-theme";
 import { useDevMode } from "../hooks/use-dev-mode";
 import { setDevMode } from "../services/dev-mode";
 import { databaseLogging$, setDatabaseLogging } from "../services/database-logging";
+import { envelopeBackend$, envelopeBackendOverride$, setEnvelopeBackendOverride } from "../services/envelope-backend";
 import { signatureVerificationMode$, setSignatureVerificationMode } from "../services/signature-verification";
 import { cryptoImplementation$, cryptoStatus$, setCryptoImplementation } from "../services/crypto";
 import { activeConcordAutomation, concordAutomation$, setConcordAutomation } from "../services/concord-automation";
@@ -465,6 +466,8 @@ function DiscoveryPage() {
 function AdvancedPage() {
   const devMode = useDevMode();
   const databaseLogging = use$(databaseLogging$) ?? false;
+  const forceIndexedDB = use$(envelopeBackendOverride$) ?? false;
+  const envelopeBackend = use$(envelopeBackend$);
   const verificationMode = use$(signatureVerificationMode$);
   const cryptoImplementation = use$(cryptoImplementation$);
   const cryptoStatus = use$(cryptoStatus$);
@@ -591,6 +594,12 @@ function AdvancedPage() {
             onChange={setDatabaseLogging}
             label="Database and performance logging"
             hint="Log cache and rumor database queries and timings. Enable Verbose in the browser console."
+          />
+          <ToggleCard
+            checked={forceIndexedDB}
+            onChange={setEnvelopeBackendOverride}
+            label="Store message history in IndexedDB"
+            hint={`Instead of SQLite. Applies after reload. Now: ${envelopeBackend?.backend === "sqlite" ? "SQLite" : "IndexedDB"}.`}
           />
           <ToggleCard
             checked={devMode}

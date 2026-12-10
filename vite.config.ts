@@ -37,6 +37,11 @@ export default defineConfig({
 		react(),
 		VitePWA({
 			registerType: "autoUpdate",
+			workbox: {
+				// SQLite is the default message store, so its worker and sqlite3.wasm (~0.9 MB) stay precached for
+				// offline starts. The OPFS async proxy serves the `opfs` VFS, which the app never installs.
+				globIgnores: ["**/node_modules/**/*", "**/sqlite3-opfs-async-proxy-*.js"],
+			},
 			manifest: {
 				name: "Accordion",
 				short_name: "Accordion",
