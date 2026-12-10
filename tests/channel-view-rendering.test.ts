@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   rowMounts: vi.fn(),
   rowUnmounts: vi.fn(),
   markRead: vi.fn(),
+  threadView: vi.fn(),
 }));
 vi.mock("applesauce-react/hooks", async () => {
   const { useMemo, useSyncExternalStore } = await import("react");
@@ -42,7 +43,7 @@ vi.mock("../src/hooks/use-channel-feed", async () => {
     messages: use$(state.messages), loading: false, localEnd: true, anchored: false, seekMessage,
   }) };
 });
-vi.mock("../src/chat/useUnread", () => ({ useMarkRead: state.markRead, useNewMessagesDivider: () => undefined }));
+vi.mock("../src/chat/useUnread", () => ({ useMarkRead: state.markRead, useNewMessagesDivider: () => ({ captured: true }) }));
 vi.mock("../src/hooks/use-dev-mode", () => ({ useDevMode: () => false }));
 vi.mock("../src/hooks/use-favorite-emojis", () => ({ useFavoriteEmojis: () => state.favorites }));
 vi.mock("../src/hooks/use-user-search", () => ({ useCommunityUserSearch: () => ({ search: () => [] }) }));
@@ -53,7 +54,9 @@ vi.mock("../src/components/ChannelPins", () => ({ ChannelPins: () => null }));
 vi.mock("../src/components/DirectInviteModal", () => ({ DirectInviteModal: () => null }));
 vi.mock("../src/components/voice/ChannelCall", () => ({ ChannelCallButton: () => null, VoiceCallPanel: () => null }));
 vi.mock("../src/views/channel/PrivateChannelDebugModal", () => ({ PrivateChannelDebugModal: () => null }));
-vi.mock("../src/views/channel/ThreadView", () => ({ ThreadView: () => null }));
+vi.mock("../src/views/channel/ThreadView", () => ({
+  ThreadView: (props: { root: ChatMessage; fullPage?: boolean }) => { state.threadView(props.root.id, props.fullPage); return null; },
+}));
 vi.mock("../src/views/channel/ChannelMessage", () => ({
   ChannelMessage: memo(({ m, onReply }: Parameters<typeof MessageComponent>[0]) => {
     state.rowRenders(m.id);
@@ -114,7 +117,7 @@ beforeEach(() => {
   // Restore the jsdom prototype too; unrelated tests must not inherit the shim.
   restoreScrollTo = () => Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: scrollTo });
   draft = { load: vi.fn().mockResolvedValue({ text: "", files: [] }), set: vi.fn().mockResolvedValue(undefined), send: vi.fn() };
-  const channel = { draft: () => draft };
+  const channel = { draft: () => draft, writeReadiness$: () => new BehaviorSubject({ ready: true }) };
   state.community = {
     metadata$: new BehaviorSubject({ description: "Community" }),
     channelViews$: new BehaviorSubject([{ channel_id: "channel", name: "chat", accessible: true }]),
@@ -158,6 +161,17 @@ async function notifyObservers() {
     })) as ResizeObserverEntry[], observer as unknown as ResizeObserver);
   });
 }
+
+it("expands a chat thread to the full page in place of the timeline", async () => {
+  await act(async () => {
+    root.render(createElement(MemoryRouter, { initialEntries: ["/?expand=m5"] }, createElement(ChannelView, props)));
+  });
+  await settle();
+  expect(state.threadView).toHaveBeenLastCalledWith("m5", true);
+  expect(host.querySelector("[data-msg-id]")).toBeNull();
+  expect(host.querySelector("[contenteditable]")).toBeNull();
+  expect(host.textContent).toContain("Back to channel");
+});
 
 it("mounts the actual timeline and composer together without duplicate keys", async () => {
   await render(vi.fn());

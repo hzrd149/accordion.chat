@@ -13,6 +13,7 @@ vi.mock("applesauce-react/hooks", async (importOriginal) => ({
   use$: (source: () => unknown) => source(),
 }));
 vi.mock("../src/components/User", () => ({ UserName: () => "Alice", UserAvatar: () => null }));
+vi.mock("../src/hooks/use-role-mentions", () => ({ useRoleMentions: () => [] }));
 vi.mock("../src/hooks/use-attachment-sources", () => ({ useAttachmentSources: () => new Map() }));
 
 it.each([1, 1111, 6, 16, 30023])("keeps content and event navigation links separate in kind %i embeds", async (kind) => {

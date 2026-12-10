@@ -1,11 +1,9 @@
+import { markThreadRead } from "../../services/read-state";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useActiveAccount } from "applesauce-react/hooks";
-import type { Media } from "@applesauce/concord";
-import { createConcordUploader } from "../../helpers/concord-uploader";
 import { ArrowLeft, CornerDownRight, Reply } from "lucide-react";
 import { useCommunity } from "../../hooks/use-community";
 import { useThread } from "../../chat/useMessages";
-import { sendThreadReply as sendThreadReplyAction } from "../../chat/actions";
 import { clockTime, colorFor, formatTime } from "../../helpers/util";
 import { UserAvatar, UserName } from "../../components/User";
 import { MessageContent } from "../../components/MessageContent";
@@ -39,6 +37,12 @@ export function ThreadView({
   const community = useCommunity(cid);
   const account = useActiveAccount();
   const comments = useThread(community, channelId, root.id);
+  // Seeing a thread reads its replies (the Threads view's per-thread cursor).
+  const newestReplyMs = comments.reduce((max, c) => Math.max(max, c.ms), 0);
+  const viewer = account?.pubkey ?? "";
+  useEffect(() => {
+    if (viewer && newestReplyMs) markThreadRead(viewer, cid, root.id, newestReplyMs);
+  }, [viewer, cid, root.id, newestReplyMs]);
   const subject = getSubject(root.raw);
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -49,31 +53,16 @@ export function ThreadView({
   // No explicit target means replying to the thread root itself.
   const parent = replyParent ?? { id: root.id, author: root.author, kind: kinds.ChatMessage };
 
-  async function sendThreadReply(
-    text: string,
-    files: readonly File[],
-    onProgress: (progress: Media.ConcordUploadProgress) => void,
-    emojis: readonly Emoji[],
-  ) {
-    if (!community || !account) throw new Error("The channel is unavailable");
-    const media = files.length ? {
-      files,
-      onProgress,
-      uploader: createConcordUploader(account, account.pubkey, () => community.state$.value.metadata?.blossom_servers),
-    } : undefined;
-    await sendThreadReplyAction(community, channelId, parent, text, [...emojis], media);
-  }
-
   const composer = canWrite && community?.getChannel(channelId) && (
     <ThreadComposer
       key={parent.id}
       community={community}
+      channelId={channelId}
       draft={community.getChannel(channelId)!.draft(parent.id)}
       fullPage={fullPage}
       replyingTo={replyParent?.author ?? null}
       favorites={favorites}
       onClear={() => setReplyParent(null)}
-      onSend={sendThreadReply}
     />
   );
 
@@ -94,7 +83,7 @@ export function ThreadView({
         <div className={fullPage ? "mx-auto w-full max-w-4xl text-base" : undefined}>
           {fullPage && (
             <h1 ref={headingRef} tabIndex={-1} className="px-4 pt-3 pb-2 break-words text-lg font-semibold">
-              {displaySubject(subject ?? "").trim() || "Untitled post"}
+              {subject === undefined ? "Thread" : displaySubject(subject).trim() || "Untitled post"}
             </h1>
           )}
           <div className={fullPage ? "flex gap-3 px-4 pb-4" : "flex gap-3 pb-3"}>
@@ -111,7 +100,7 @@ export function ThreadView({
               ) : (
                 <>
                   {!fullPage && subject !== undefined && <h3 className="break-words font-semibold">{displaySubject(subject)}</h3>}
-                  <MessageContent community={community} channelId={channelId} text={root.edited ?? root.content} attachments={root.attachments} emojiTags={root.emojiTags} />
+                  <MessageContent community={community} channelId={channelId} text={root.edited ?? root.content} attachments={root.attachments} emojiTags={root.emojiTags} mentionSource={root.raw} collapse={!fullPage} />
                   {fullPage && <div className="mt-2">
                     <ForumReactions message={root} community={community} channelId={channelId} canWrite={canWrite} favorites={favorites} />
                   </div>}
@@ -162,7 +151,7 @@ export function ThreadView({
                   {comment.deleted ? (
                     <div className="text-base-content/60 italic">(message deleted)</div>
                   ) : (
-                    <MessageContent community={community} channelId={channelId} text={comment.content} attachments={comment.attachments} emojiTags={comment.emojiTags} />
+                    <MessageContent community={community} channelId={channelId} text={comment.content} attachments={comment.attachments} emojiTags={comment.emojiTags} mentionSource={comment.raw} />
                   )}
                   {fullPage && !comment.deleted && <div className="mt-1 flex flex-wrap items-center gap-2">
                     <ForumReactions message={comment} community={community} channelId={channelId} canWrite={canWrite} favorites={favorites} />

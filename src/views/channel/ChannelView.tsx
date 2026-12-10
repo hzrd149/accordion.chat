@@ -66,9 +66,11 @@ export function ChannelView({
   const { state } = useLocation();
   const jumpTargetId = searchParams.get("msg");
   const isForum = channelViewMode(channel) === "forum";
-  const postId = isForum ? searchParams.get("post") : null;
+  // A forum post (`?post=`) or an expanded chat thread (`?expand=`) fills the main area.
+  const fullPageParam = isForum ? "post" : "expand";
+  const postId = searchParams.get(fullPageParam);
   const post = postId ? messages.find((message) =>
-    message.id === postId && !message.deleted && getSubject(message.raw) !== undefined
+    message.id === postId && !message.deleted && (!isForum || getSubject(message.raw) !== undefined)
   ) : undefined;
 
   function navigateToPost(id: string | null) {
@@ -79,8 +81,8 @@ export function ChannelView({
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
       next.delete("msg");
-      if (id) next.set("post", id);
-      else next.delete("post");
+      if (id) next.set(fullPageParam, id);
+      else next.delete(fullPageParam);
       return next;
     }, { replace: id === null, state: id ? { fromForumFeed: true } : null });
   }
@@ -115,11 +117,9 @@ export function ChannelView({
   const canManageChannels = use$(() => community?.can$(PERM.MANAGE_CHANNELS), [community]) ?? false;
   const pinCount = use$(() => community?.getChannel(channelId)?.pins$, [community, channelId])?.length ?? 0;
 
-  // Messages are folded oldest → newest, so the tail is the read cursor.
-  const newestMs = messages.length ? messages[messages.length - 1].ms : 0;
-  const dividerId = useNewMessagesDivider(pubkey, cid, channelId, messages);
+  const { dividerId, captured } = useNewMessagesDivider(community, channelId, messages);
   const [atBottom, setAtBottom] = useState(true);
-  useMarkRead(pubkey, cid, channelId, newestMs, !showTimeline || atBottom);
+  useMarkRead(community, channelId, captured && (!showTimeline || atBottom));
 
   // Public channels are readable by every member; a private one only if we hold
   // its key. `hasChannelKey` is the package's own check against material — the
@@ -251,6 +251,7 @@ export function ChannelView({
           const next = new URLSearchParams(previous);
           next.delete("msg");
           next.delete("post");
+          next.delete("expand");
           return next;
         }, { replace: true });
         feed.latest?.();
@@ -281,14 +282,14 @@ export function ChannelView({
         <>
           <div className="shrink-0 px-4 pt-2">
             <button type="button" className="btn btn-ghost text-base" onClick={() => navigateToPost(null)}>
-              <ArrowLeft size={16} aria-hidden="true" /> All posts
+              <ArrowLeft size={16} aria-hidden="true" /> {isForum ? "All posts" : "Back to channel"}
             </button>
           </div>
           {post && channelAccessible ? (
             <ThreadView key={post.id} cid={cid} channelId={channelId} root={post}
               canWrite={canWrite} favorites={favorites} fullPage />
           ) : (
-            <p role="status" className="p-6 text-base-content/70">This post is unavailable.</p>
+            <p role="status" className="p-6 text-base-content/70">{isForum ? "This post is unavailable." : "This thread is unavailable."}</p>
           )}
         </>
       ) : (!isForum || !channelAccessible || showTimeline) && (
@@ -319,6 +320,7 @@ export function ChannelView({
       {!postId && canWrite && (showTimeline || composingPost) && community?.getChannel(channelId) && (
         <ChannelComposer
           key={`composer:${pubkey}:${cid}:${channelId}`}
+          channelId={channelId}
           draft={community.getChannel(channelId)!.draft()}
           channelName={channel?.name}
           channelPrivate={Boolean(channel?.private)}

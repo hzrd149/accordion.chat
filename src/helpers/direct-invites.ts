@@ -1,6 +1,6 @@
 import { castUser } from "applesauce-common/casts";
 import { DirectInviteFactory } from "@applesauce/concord/factories";
-import { buildInviteBundle } from "@applesauce/concord/helpers";
+import { buildInviteBundle, filterRelays } from "@applesauce/concord/helpers";
 import type { ConcordCommunity } from "@applesauce/concord";
 import { accountPublishOptions, requireAccepted, type PublishVerdict } from "./publish";
 import { eventStore, pool } from "../nostr";
@@ -18,9 +18,10 @@ export interface SendDirectInviteOptions {
   onProgress?: (progress: DirectInviteProgress) => void;
 }
 
+/** The recipient's inbox relays minus local and private hosts: their list is untrusted. */
 async function recipientInboxRelays(pubkey: string): Promise<string[]> {
   try {
-    return (await castUser(pubkey, eventStore).directMessageRelays$.$first(2000, [])) ?? [];
+    return filterRelays((await castUser(pubkey, eventStore).directMessageRelays$.$first(2000, [])) ?? []);
   } catch {
     return [];
   }

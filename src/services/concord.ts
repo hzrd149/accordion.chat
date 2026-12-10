@@ -127,10 +127,9 @@ function openSession(account: NonNullable<typeof accounts.active>) {
     stores.push(mediaFactory);
     client = new ConcordClient({
       signer: observeSigner(account, account.pubkey), pool, eventStore,
-      uploader: createConcordUploader(account, account.pubkey, (cid) =>
-        client?.getCommunity(cid)?.state$.value.metadata?.blossom_servers),
+      uploader: createConcordUploader(account),
       envelopeDatabaseFactory: envelopes.factory, draftStore: drafts, storage,
-      // Membership keys and invite secrets remain device-encrypted.
+      // Every Concord signer decryption (lists, rekeys, channel keys) is reused from device-encrypted storage.
       decryptionCache: createConcordDecryptionCache(storage, "lists"),
       giftWrapReceiverOptions: { decryptionCache: createConcordDecryptionCache(storage, "gift-wrap") },
       mediaFactory, mediaTransport: createMediaTransport(),

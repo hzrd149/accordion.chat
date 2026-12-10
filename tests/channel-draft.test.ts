@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { ConcordChannelDraft, Drafts } from "@applesauce/concord";
+import type { ConcordChannelDraft } from "@applesauce/concord";
 import { useChannelDraft } from "../src/hooks/use-channel-draft";
 
 // Mount only the hook's synchronous write boundary; loading/rendering is not
@@ -31,31 +31,21 @@ describe("channel draft publication boundary", () => {
     expect(set.mock.invocationCallOrder.at(-1)).toBeLessThan(send.mock.invocationCallOrder[0]);
   });
 
-  it("passes one complete snapshot to the attachment adapter and keeps newer typing", async () => {
-    const { controls, set, send, clear } = fixture();
+  it("queues the SDK send of the saved snapshot before persisting newer typing", async () => {
+    const { controls, set, send } = fixture();
     const files = [new File(["image"], "image.png")];
     const emojis = [{ shortcode: "wave", url: "https://example.com/wave.png" }];
     controls.update({ text: "Original :wave:", files, emojis });
     let finish!: () => void;
-    const publish = vi.fn<(snapshot: Readonly<Drafts.ConcordMessageDraft>) => Promise<void>>(() =>
-      new Promise<void>((resolve) => { finish = resolve; }));
-    const sending = controls.send(undefined, publish);
+    send.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const sending = controls.send();
     // Type while the initial durable set is pending, before publication starts.
     controls.update({ text: "Next reply", files: [] });
-    await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
-    expect(publish).toHaveBeenCalledWith({ text: "Original :wave:", files, emojis });
-    expect(set).toHaveBeenLastCalledWith({ text: "Next reply", files: [], emojis });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(set.mock.calls.map(([value]) => value.text)).toEqual(["Original :wave:", "Original :wave:", "Next reply"]);
+    expect(set.mock.invocationCallOrder.at(-1)).toBeGreaterThan(send.mock.invocationCallOrder[0]);
     finish();
     await sending;
-    expect(send).not.toHaveBeenCalled();
-    expect(clear).not.toHaveBeenCalled();
-  });
-
-  it("retains a failed attachment draft", async () => {
-    const { controls, clear } = fixture();
-    controls.update({ text: "Retry me" });
-    await expect(controls.send(undefined, async () => { throw new Error("Upload failed"); }))
-      .rejects.toThrow("Upload failed");
-    expect(clear).not.toHaveBeenCalled();
+    expect(controls.value.text).toBe("");
   });
 });

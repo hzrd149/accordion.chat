@@ -25,6 +25,11 @@ interface Page<T> {
   value?: MessagePage<T>;
   subscription: Subscription;
   error?: string;
+  /** Emission counts, for diagnostics: how often the window re-emitted provisional vs settled. */
+  opened: number;
+  provisionals: number;
+  settled: number;
+  lastSettledAt?: number;
 }
 
 const sameCoordinate = (a?: MessageCoordinate, b?: MessageCoordinate) =>
@@ -93,17 +98,40 @@ export class PagedFeed<T> {
     this.state$.complete();
   }
 
+  /** What each page holds, for diagnostics (performance tests, hang reports). */
+  inspect() {
+    return {
+      wanted: this.wanted,
+      pages: this.pages.map((page) => ({
+        before: page.before,
+        error: page.error,
+        state: !page.value ? "pending" : page.value.provisional ? "provisional" : page.value.complete ? "complete" : "partial",
+        rows: page.value?.rows.length ?? 0,
+        next: page.value?.next,
+        ageMs: Date.now() - page.opened,
+        provisionals: page.provisionals,
+        settled: page.settled,
+        sinceSettledMs: page.lastSettledAt === undefined ? undefined : Date.now() - page.lastSettledAt,
+      })),
+    };
+  }
+
   private trim(index: number) {
     for (const page of this.pages.splice(index)) page.subscription.unsubscribe();
   }
 
   private open(before?: MessageCoordinate) {
-    const page: Page<T> = { before, subscription: new Subscription() };
+    const page: Page<T> = { before, subscription: new Subscription(), opened: Date.now(), provisionals: 0, settled: 0 };
     this.pages.push(page);
     this.publish();
     page.subscription.add(this.read(before).subscribe({
       next: (value) => {
         page.value = value;
+        if (value.provisional) page.provisionals++;
+        else {
+          page.settled++;
+          page.lastSettledAt = Date.now();
+        }
         page.error = undefined;
         this.schedule();
       },

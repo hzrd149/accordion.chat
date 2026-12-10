@@ -122,7 +122,7 @@ function PinCard({ pin, community, channelId, busy, onJump, onUnpin }: {
             </div>
           </div>
           {subject !== undefined && <h3 className="break-words font-semibold">{displaySubject(subject)}</h3>}
-          <MessageContent community={community} channelId={channelId} text={pin.text} attachments={attachments} emojiTags={emojiTags} />
+          <MessageContent community={community} channelId={channelId} text={pin.text} attachments={attachments} emojiTags={emojiTags} mentionSource={rumor} />
           {pin.edited && <span className="text-[11px] text-base-content/60"> (edited)</span>}
         </div>
       </div>

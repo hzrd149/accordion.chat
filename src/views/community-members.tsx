@@ -4,7 +4,7 @@ import { distinctUntilChanged, map } from "rxjs";
 import { Ban, Check, ChevronRight, Clock, Copy, Crown, Lock, Search, Shield, UserMinus, Users, X } from "lucide-react";
 import { nip19 } from "nostr-tools";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
-import { PERM } from "@applesauce/concord";
+import { BanMembersError, PERM } from "@applesauce/concord";
 import type { ConcordCommunity, Role } from "@applesauce/concord";
 import { useCommunity } from "../hooks/use-community";
 import { useCommunityUserSearch } from "../hooks/use-user-search";
@@ -17,7 +17,8 @@ import { parsePubkey } from "../helpers/user-search";
 import { shortNpub } from "../helpers/util";
 import { channelRoster } from "../chat/channel-roles";
 import { communityNicknames$ } from "../helpers/nicknames";
-import { toastError, toastSuccess } from "../services/toasts";
+import { toast, toastError, toastSuccess } from "../services/toasts";
+import { unrekeyedWarning } from "../helpers/refounding";
 
 // Stable empties so a slice's pre-fold value isn't a fresh identity each render.
 const NO_ROLES: Role[] = [];
@@ -313,16 +314,17 @@ export function MemberDetail({ cid, member, onClose }: { cid: string; member: st
   }
 
   async function doBan() {
-    // 1. Soft ban: banlist + strip roles (CORD-04). Refuses locally if we don't
-    //    strictly outrank the target. Skipped when already banned, so banning
-    //    again after a failed step 2 just retries the refounding.
-    if (!banlist.has(member)) await community?.admin.ban(member);
-    // 2. Hard enforcement: Refound to sever the banned member's keys from the
-    //    control plane and every channel (CORD-06 §3).
-    const keep = [...members].filter((m) => m !== member);
+    if (!community) return;
+    // Ban, strip roles, then one Refounding that severs the member's keys and
+    // retires older invite links (CORD-04 §6, CORD-06 §3). Rotation authority is
+    // checked before anything publishes; banning again after a failed Refounding
+    // leaves the ban unchanged and retries it.
     try {
-      await community?.admin.refound({ keep, exclude: [member] });
+      const { refounding } = await community.admin.banMembers([member], { refound: true });
+      const warning = unrekeyedWarning(refounding);
+      if (warning) toast(warning, "warning");
     } catch (e) {
+      if (e instanceof BanMembersError || !community.state$.value.banlist.has(member)) throw e;
       // The refounding needs a strict majority of protocol relays to ack. The soft
       // ban has landed, so say what did and didn't happen.
       console.warn("Refounding after ban failed", e);

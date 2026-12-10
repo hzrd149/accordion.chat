@@ -5,10 +5,11 @@ import { isSafeRelayURL, normalizeRelayUrl } from "applesauce-core/helpers/relay
 import { ensureHttpURL, ensureWebSocketURL } from "applesauce-core/helpers/url";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { PERM } from "@applesauce/concord";
-import { STOCK_RELAYS } from "@applesauce/concord/helpers";
+import {
+  filterRelays, MAX_COMMUNITY_MEDIA_SERVERS, mediaServersPatch, parseMediaServerUrl, sameRelaySet,
+} from "@applesauce/concord/helpers";
 import { useCommunity } from "../hooks/use-community";
 import { pool } from "../nostr";
-import { dedupeServers } from "../helpers/blossom";
 import { toastError, toastSuccess } from "../services/toasts";
 
 /** CORD-02 §6: readers use only the first 5 distinct relays of a community's list. */
@@ -22,6 +23,8 @@ function parseRelay(input: string): { url: string } | { error: string } {
   try {
     const url = normalizeRelayUrl(ensureWebSocketURL(/^[a-z]+:\/\//i.test(trimmed) ? trimmed : `wss://${trimmed}`));
     if (!isSafeRelayURL(url)) return { error: "Not a valid relay address" };
+    // Members' clients refuse local and private hosts by default, so never publish one.
+    if (!filterRelays([url]).length) return { error: "Local and private relays are not allowed" };
     return { url };
   } catch {
     return { error: "Not a valid relay address" };
@@ -33,15 +36,14 @@ function parseServer(input: string): { url: string } | { error: string } {
   const trimmed = input.trim();
   if (!trimmed) return { error: "Enter a server address" };
   try {
-    const url = new URL(ensureHttpURL(/^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`));
-    if (url.protocol !== "https:" && url.protocol !== "http:") return { error: "Use an https:// address" };
-    return { url: url.toString() };
+    const url = parseMediaServerUrl(ensureHttpURL(/^[a-z]+:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`));
+    return url ? { url } : { error: "Use an https:// address" };
   } catch {
     return { error: "Not a valid server address" };
   }
 }
 
-/** Normalize a relay URL for comparison, keeping malformed values as-is. */
+/** A published relay URL in the SDK's normalized form, keeping malformed values as-is. */
 function relayKey(url: string): string {
   try {
     return normalizeRelayUrl(url);
@@ -50,6 +52,7 @@ function relayKey(url: string): string {
   }
 }
 
+/** Order-sensitive, since reordering a draft is an edit. */
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
 /**
@@ -64,13 +67,13 @@ export function CommunityNetworkPage({ cid }: { cid: string }) {
   const dissolved = use$(community?.dissolved$) ?? false;
   const canEdit = (use$(() => community?.can$(PERM.MANAGE_METADATA), [community]) ?? false) && !dissolved;
 
-  // The relays this device dials for the community (join-time material), and the
-  // list the metadata fold currently names. They diverge after a relay edit until
-  // this device's material follows the fold.
-  const materialRelays = community?.material.relays ?? NO_URLS;
-  const activeRelays = materialRelays.length ? materialRelays : STOCK_RELAYS;
-  const publishedRelays = metadata?.relays?.length ? metadata.relays : materialRelays;
-  const publishedServers = metadata?.blossom_servers ?? NO_URLS;
+  // The metadata's relay list, the community relays this device adopted from it
+  // (lagging an edit, and skipping hosts the network policy refuses), and the
+  // set it dials. The SDK's URLs are normalized.
+  const communityRelays = use$(community?.communityRelays$) ?? NO_URLS;
+  const activeRelays = use$(community?.relays$) ?? NO_URLS;
+  const publishedRelays = metadata?.relays?.length ? metadata.relays : communityRelays;
+  const publishedServers = use$(community?.mediaServers$) ?? NO_URLS;
 
   // Drafts are null until the user edits, so later metadata editions keep showing through.
   const [relayDraft, setRelayDraft] = useState<string[] | null>(null);
@@ -81,11 +84,8 @@ export function CommunityNetworkPage({ cid }: { cid: string }) {
     (serverDraft !== null && !sameList(serverDraft, publishedServers));
   const [busy, setBusy] = useState(false);
 
-  const activeSet = useMemo(() => new Set(activeRelays.map(relayKey)), [activeRelays]);
-  const inUseDiffers = useMemo(() => {
-    const listed = new Set(publishedRelays.map(relayKey));
-    return listed.size > 0 && (listed.size !== activeSet.size || [...listed].some((r) => !activeSet.has(r)));
-  }, [activeSet, publishedRelays]);
+  const activeSet = useMemo(() => new Set(activeRelays), [activeRelays]);
+  const inUseDiffers = communityRelays.length > 0 && !sameRelaySet(publishedRelays, communityRelays);
 
   async function save() {
     if (!community || !canEdit) return;
@@ -97,7 +97,7 @@ export function CommunityNetworkPage({ cid }: { cid: string }) {
     try {
       await community.admin.editMetadata({
         ...(relayDraft !== null ? { relays: relayDraft } : {}),
-        ...(serverDraft !== null ? { blossom_servers: dedupeServers(serverDraft) } : {}),
+        ...(serverDraft !== null ? mediaServersPatch(serverDraft) : {}),
       });
       setRelayDraft(null);
       setServerDraft(null);
@@ -156,6 +156,7 @@ export function CommunityNetworkPage({ cid }: { cid: string }) {
       <UrlList
         urls={canEdit ? servers : publishedServers}
         editable={canEdit}
+        limit={MAX_COMMUNITY_MEDIA_SERVERS}
         empty="No servers. Members use their own."
         renderRow={(url) => <ServerRow url={url} />}
         onChange={setServerDraft}
@@ -280,10 +281,11 @@ function AddUrl({
 }
 
 function RelayRow({ url, active }: { url: string; active: boolean }) {
-  const relay = useMemo(() => pool.relay(url), [url]);
-  const information = use$(relay.information$);
-  const icon = use$(relay.icon$);
-  const connected = use$(relay.connected$) ?? false;
+  // A published relay the network policy refuses is never contacted, not even for its NIP-11 document.
+  const relay = useMemo(() => (filterRelays([url]).length ? pool.relay(url) : undefined), [url]);
+  const information = use$(relay?.information$);
+  const icon = use$(relay?.icon$);
+  const connected = use$(relay?.connected$) ?? false;
   const name = information?.name || url.replace(/^wss?:\/\//, "").replace(/\/$/, "");
   return (
     <div className="flex items-center gap-2 min-w-0">

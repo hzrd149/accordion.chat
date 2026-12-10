@@ -14,6 +14,7 @@ import { unixNow } from "applesauce-core/helpers";
 import {
   INVITE_BUNDLE_KIND,
   STOCK_RELAYS,
+  filterRelays,
   getInviteBundle,
   isInviteBundleExpired,
   isInviteBundleRevoked,
@@ -55,7 +56,9 @@ export function useInvitePreview(link: string): InvitePreview {
       if (!cancelled) setPreview({ status: "loading" });
 
       try {
-        const relays = parsed.bootstrapRelays.length ? parsed.bootstrapRelays : STOCK_RELAYS;
+        // The link's relays are untrusted: drop local and private hosts, as joinByLink does.
+        const bootstrap = filterRelays(parsed.bootstrapRelays);
+        const relays = bootstrap.length ? bootstrap : STOCK_RELAYS;
         // Take the accumulated timeline on completion (EOSE), not the timeline
         // operator's seeded immediate `[]`.
         const events = await lastValueFrom(

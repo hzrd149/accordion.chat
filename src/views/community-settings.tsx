@@ -14,7 +14,8 @@ import { MessageExpiration } from "../components/MessageExpiration";
 import type { BlobPointer } from "@applesauce/concord";
 import { isCurrentStaff } from "@applesauce/concord/helpers";
 import { ConfirmModal } from "../components/modals";
-import { toastError, toastSuccess } from "../services/toasts";
+import { toast, toastError, toastSuccess } from "../services/toasts";
+import { unrekeyedWarning } from "../helpers/refounding";
 import { CommunityDebugPage } from "../components/dev/CommunityDebug";
 import { CommunityNetworkPage } from "../components/CommunityNetwork";
 import { ChannelsPage } from "./channel-settings/ChannelsPage";
@@ -340,7 +341,8 @@ function ImageField({
       {busy && <span className="text-xs opacity-60">Encrypting & uploading…</span>}
       {reason === "unsupported-type" && <span className="text-xs text-warning">Unsupported image (including legacy SVG). Replace with PNG, JPEG, GIF or WebP.</span>}
       {reason === "download-failed" && <span className="text-xs text-warning">Image unavailable. Check the media server connection.</span>}
-      {reason && reason !== "absent" && reason !== "unsupported-type" && reason !== "download-failed" &&
+      {reason === "refused" && <span className="text-xs text-warning">Image blocked: local or private server.</span>}
+      {reason && reason !== "absent" && reason !== "unsupported-type" && reason !== "download-failed" && reason !== "refused" &&
         <span className="text-xs text-warning">Image unavailable ({reason}).</span>}
     </div>
   );
@@ -362,8 +364,9 @@ function AdvancedPage({ cid, devMode }: { cid: string; devMode: boolean }) {
   // A community-wide epoch rotation is a no-exclude Refounding (CORD-06).
   async function doRekey() {
     try {
-      await community?.admin.refound({ keep: [...members] });
-      toastSuccess("Epoch rotated");
+      const warning = unrekeyedWarning(await community?.admin.refound({ keep: [...members] }));
+      if (warning) toast(warning, "warning");
+      else toastSuccess("Epoch rotated");
     } catch (e) {
       toastError(e, "Rekey failed");
     }

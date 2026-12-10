@@ -9,6 +9,7 @@ import { useCommunity } from "../hooks/use-community";
 import { useCommunityUpgrades } from "../hooks/use-community-upgrades";
 import type { CommunityUpgradeId } from "../hooks/use-community-upgrades";
 import { Modal } from "./modals";
+import { unrekeyedWarning } from "../helpers/refounding";
 
 const UPGRADES: Record<CommunityUpgradeId, { title: string; summary: string }> = {
   "roles-v2": { title: "Roles v2", summary: "Ranked roles, categories and per-channel permissions." },
@@ -293,6 +294,7 @@ function ControlSplitModal({ cid, onClose }: { cid: string; onClose: () => void 
   }
 
   const adopted = result !== null && epoch >= result.epoch;
+  const unrekeyed = unrekeyedWarning(result ?? undefined);
   useEffect(() => {
     if (adopted && split && phase === "running") setPhase("done");
   }, [adopted, split, phase]);
@@ -345,6 +347,7 @@ function ControlSplitModal({ cid, onClose }: { cid: string; onClose: () => void 
               Guestbook snapshot didn't reach enough relays
             </Step>
           )}
+          {unrekeyed && <Step state="failed">{unrekeyed}</Step>}
         </>
       }
     />

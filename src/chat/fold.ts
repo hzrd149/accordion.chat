@@ -58,9 +58,10 @@ export interface ChannelProjection {
   threads: Map<string, ThreadComment[]>;
 }
 
-/** Concord owns edits, authorization, bans, deletes and expiry. This adapter only
- * groups visible rows for Accordion's thread/reaction UI and keeps originals for inspection. */
-export function foldChannel(visible: readonly ConcordChannelMessage[], effects: readonly Rumor[], previous?: ChannelProjection): ChannelProjection {
+/** Concord owns edits, authorization, bans, deletes, expiry and which reactions stay visible
+ * (`message.reactions`). This adapter only groups visible rows for Accordion's thread/reaction
+ * UI and keeps originals for inspection. */
+export function foldChannel(visible: readonly ConcordChannelMessage[], previous?: ChannelProjection): ChannelProjection {
   const messages = new Map<string, ChatMessage>();
   const threads = new Map<string, ThreadComment[]>();
   const previousMessages = new Map<string, ChatMessage>();
@@ -72,11 +73,6 @@ export function foldChannel(visible: readonly ConcordChannelMessage[], effects: 
     }
   }
   const reactions = new Map<string, Map<string, { url?: string; authors: Set<string> }>>();
-  const authorDeleted = new Set<string>();
-  for (const effect of effects) {
-    if (effect.kind !== 5) continue;
-    for (const tag of effect.tags) if (tag[0] === "e") authorDeleted.add(`${effect.pubkey}:${tag[1]}`);
-  }
 
   for (const { rumor: r, edit, content } of visible) {
     const old = previousMessages.get(r.id) ?? previousComments.get(r.id);
@@ -117,8 +113,8 @@ export function foldChannel(visible: readonly ConcordChannelMessage[], effects: 
       threads.set(root.id, comments);
     }
   }
-  for (const r of effects) {
-    if (r.kind === REACTION && !authorDeleted.has(`${r.pubkey}:${r.id}`)) {
+  for (const message of visible) for (const r of message.reactions ?? []) {
+    if (r.kind === REACTION) {
       const target = r.tags.filter((t) => t[0] === "e").at(-1)?.[1];
       if (!target) continue;
       const emojis = reactions.get(target) ?? new Map();

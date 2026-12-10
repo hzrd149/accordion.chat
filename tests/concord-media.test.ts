@@ -4,12 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Media, type ConcordClient } from "@applesauce/concord";
 import { BehaviorSubject } from "rxjs";
 import { attachMediaGc, createMediaTransport, createMediaURLScope, retireLegacyImageCache, revokeAccountMedia } from "../src/services/concord-media";
-import { encryptImageBlob } from "../src/helpers/image";
-import { AES_GCM_TAG_BYTES, assertMediaUploadSize, MAX_ATTACHMENT_DOWNLOAD_BYTES, MAX_MEDIA_CIPHERTEXT_BYTES, MAX_MEDIA_UPLOAD_BYTES } from "../src/helpers/media-policy";
+import { MAX_ATTACHMENT_DOWNLOAD_BYTES } from "../src/helpers/media-policy";
 import { authorizedMediaSlides } from "../src/helpers/media-slides";
-import { fromHex } from "../src/helpers/bytes";
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
 
 afterEach(() => {
   revokeAccountMedia("alice");
@@ -80,24 +76,25 @@ describe("app-owned Concord media rendering lifecycle", () => {
   });
 });
 
-describe("explicit media transport policy", () => {
-  it("rejects plaintext URLs and embedded credentials before fetching", async () => {
+describe("media transport over the SDK fetch transport", () => {
+  it("rejects credentials, non-http schemes, invalid URLs and refused hosts before fetching", async () => {
     const fetcher = vi.fn();
     vi.stubGlobal("fetch", fetcher);
     const transport = createMediaTransport();
     const options = { signal: new AbortController().signal, maxBytes: 1024 };
-    for (const url of ["http://blossom.band/file", "https://user:pass@blossom.band/file", "file:///cipher", "not a URL"]) {
+    for (const url of ["https://user:pass@blossom.band/file", "file:///cipher", "not a URL"]) {
       await expect(transport(url, options)).rejects.toThrow();
     }
+    await expect(transport("https://localhost/cipher", options)).rejects.toMatchObject({ name: "ConcordMediaRefused" });
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it("permits any HTTPS origin without configuration using bounded, private fetch options", async () => {
+  it("downloads from any public origin with private fetch options and the byte limit", async () => {
     const fetcher = vi.fn().mockImplementation(() => Promise.resolve(new Response(new Uint8Array([1, 2, 3]))));
     vi.stubGlobal("fetch", fetcher);
     const signal = new AbortController().signal;
     const transport = createMediaTransport();
-    for (const url of ["https://custom.example/cipher", "https://another.example/media", "https://localhost/cipher"]) {
+    for (const url of ["https://custom.example/cipher", "https://another.example/media"]) {
       expect(await transport(url, { signal, maxBytes: 3 })).toEqual(new Uint8Array([1, 2, 3]));
     }
     expect(fetcher).toHaveBeenCalledWith("https://custom.example/cipher", {
@@ -107,62 +104,19 @@ describe("explicit media transport policy", () => {
       .rejects.toMatchObject({ name: "ConcordMediaTooLarge" });
   });
 
-  it("enforces declared lengths and cancels oversized streamed responses", async () => {
-    const cancel = vi.fn();
-    const fetcher = vi.fn().mockResolvedValueOnce(new Response(new Uint8Array([1]), { headers: { "content-length": "4" } }))
-      .mockResolvedValueOnce(new Response(new ReadableStream({
-        start(controller) { controller.enqueue(new Uint8Array([1, 2, 3, 4])); },
-        cancel,
-      })));
-    vi.stubGlobal("fetch", fetcher);
-    const options = { signal: new AbortController().signal, maxBytes: 3 };
-    const transport = createMediaTransport();
-    await expect(transport("https://any.example/media", options)).rejects.toMatchObject({ name: "ConcordMediaTooLarge" });
-    await expect(transport("https://any.example/media", options)).rejects.toMatchObject({ name: "ConcordMediaTooLarge" });
-    expect(cancel).toHaveBeenCalledTimes(1);
-  });
-
-  it("cancels an in-flight stream and rejects aborted or invalid-limit requests", async () => {
-    const controller = new AbortController();
-    const cancel = vi.fn();
-    const fetcher = vi.fn().mockResolvedValue(new Response(new ReadableStream({ cancel })));
-    vi.stubGlobal("fetch", fetcher);
-    const transport = createMediaTransport();
-    const pending = transport("https://any.example/media", { signal: controller.signal, maxBytes: 3 });
-    // Let the fetch resolve and install the reader's abort handler.
-    await Promise.resolve();
-    controller.abort();
-    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-    expect(cancel).toHaveBeenCalledTimes(1);
-    fetcher.mockClear();
-    await expect(transport("https://any.example/media", { signal: controller.signal, maxBytes: 3 })).rejects.toThrow();
-    for (const maxBytes of [0, -1, Infinity, NaN]) {
-      await expect(transport("https://any.example/media", { signal: new AbortController().signal, maxBytes })).rejects.toThrow();
-    }
-    expect(fetcher).not.toHaveBeenCalled();
+  it("applies a supplied network policy", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(new Response(new Uint8Array([1])))));
+    const transport = createMediaTransport((url) => url.hostname === "nas.lan");
+    const options = { signal: new AbortController().signal, maxBytes: 1 };
+    expect(await transport("http://nas.lan/cipher", options)).toEqual(new Uint8Array([1]));
+    await expect(transport("https://custom.example/cipher", options)).rejects.toMatchObject({ name: "ConcordMediaRefused" });
   });
 });
 
-describe("upload encryption and SDK ciphertext storage", () => {
-  it("rejects oversized uploads before reading or encrypting, reserving the AES-GCM tag", async () => {
-    expect(MAX_MEDIA_UPLOAD_BYTES + AES_GCM_TAG_BYTES).toBe(MAX_MEDIA_CIPHERTEXT_BYTES);
-    expect(MAX_MEDIA_CIPHERTEXT_BYTES).toBe(32 * 1024 * 1024);
-    expect(() => assertMediaUploadSize({ size: MAX_MEDIA_UPLOAD_BYTES })).not.toThrow();
-    const arrayBuffer = vi.fn();
-    const oversized = { size: MAX_MEDIA_UPLOAD_BYTES + 1, arrayBuffer } as unknown as Blob;
-    await expect(encryptImageBlob(oversized)).rejects.toThrow("16-byte encryption tag");
-    expect(arrayBuffer).not.toHaveBeenCalled();
+describe("SDK media limits and ciphertext storage", () => {
+  it("keeps a bounded download cap for legacy files above the SDK upload limit", () => {
     expect(MAX_ATTACHMENT_DOWNLOAD_BYTES).toBe(128 * 1024 * 1024);
-  });
-
-  it("preserves AES-GCM upload ciphertext and plaintext hash compatibility", async () => {
-    const file = new Blob(["upload plaintext"]);
-    const encrypted = await encryptImageBlob(file);
-    expect(encrypted.nonce).toHaveLength(32);
-    const key = await crypto.subtle.importKey("raw", fromHex(encrypted.key), "AES-GCM", false, ["decrypt"]);
-    const plaintext = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromHex(encrypted.nonce) }, key, encrypted.ciphertext);
-    expect(new TextDecoder().decode(plaintext)).toBe("upload plaintext");
-    expect(encrypted.hash).toBe(bytesToHex(sha256(new Uint8Array(plaintext))));
+    expect(MAX_ATTACHMENT_DOWNLOAD_BYTES).toBeGreaterThan(Media.MAX_UPLOAD_BYTES);
   });
 
   it("uses the SDK's account-scoped encrypted stores with awaited close and erasure", async () => {

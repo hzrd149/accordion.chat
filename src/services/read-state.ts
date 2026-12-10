@@ -1,6 +1,6 @@
 /**
- * Per-channel read markers — the "last read" cursor behind the unread badges and
- * the new-messages divider. Mirrors the theme.ts / dev-mode.ts pattern: state
+ * Per-thread read markers behind the Threads view's "new replies" dot. Channel
+ * and mention unread state belongs to Concord. Mirrors the theme.ts / dev-mode.ts pattern: state
  * persisted to localStorage, a setter that notifies mounted hooks via a window
  * event, and a `useReadState` hook so any component re-renders when it changes.
  *
@@ -33,10 +33,10 @@ export interface CommunityReadState {
    * while a channel created after you joined is newer (correctly reads unread).
    */
   baseline: number;
-  /** channelId → last-read cursor (ms). */
-  channels: Record<string, number>;
-  /** Last-read cursor for the community-wide Mentions view (ms). */
-  mentions?: number;
+  /** Former per-channel cursors (ms), still present in older stored state. */
+  channels?: Record<string, number>;
+  /** Thread root id → last-read cursor for that thread's replies (ms). */
+  threads?: Record<string, number>;
 }
 
 /** cid → read state for that community. */
@@ -70,16 +70,6 @@ function write(pubkey: string, state: ReadState) {
 }
 
 /**
- * The last-read cursor for a channel, falling back to the community baseline
- * (and to 0 for a community not yet seen — `ensureBaseline` is what stamps it).
- */
-export function getLastRead(state: ReadState, cid: string, channelId: string): number {
-  const community = state[cid];
-  if (!community) return 0;
-  return community.channels[channelId] ?? community.baseline;
-}
-
-/**
  * Stamp a community's baseline on first sight, so its pre-join history reads as
  * read. Idempotent — only the first call for a cid writes. Returns immediately if
  * the baseline is already set, so this is safe to call on every render pass.
@@ -88,48 +78,26 @@ export function ensureBaseline(pubkey: string, cid: string, now: number = Date.n
   if (!pubkey) return;
   const state = getReadState(pubkey);
   if (state[cid]) return;
-  write(pubkey, { ...state, [cid]: { baseline: now, channels: {} } });
+  write(pubkey, { ...state, [cid]: { baseline: now } });
 }
 
-/**
- * Advance a channel's cursor to `ms`. No-ops when the stored cursor is already at
- * or past `ms`, so an out-of-order or backfilled message can never rewind read
- * state (and so a redundant call doesn't churn localStorage or re-render hooks).
- */
-export function markRead(pubkey: string, cid: string, channelId: string, ms: number) {
-  if (!pubkey) return;
-  const state = getReadState(pubkey);
-  const community = state[cid] ?? { baseline: ms, channels: {} };
-  const current = community.channels[channelId] ?? community.baseline;
-  if (current >= ms) return;
-  write(pubkey, {
-    ...state,
-    [cid]: { ...community, channels: { ...community.channels, [channelId]: ms } },
-  });
-}
-
-/**
- * The last-read cursor for the community-wide Mentions view, falling back to
- * the community baseline (so pre-join mentions read as read).
- */
-export function getMentionsLastRead(state: ReadState, cid: string): number {
+/** The last-read cursor for one thread's replies, falling back to the community baseline. */
+export function getThreadLastRead(state: ReadState, cid: string, rootId: string): number {
   const community = state[cid];
   if (!community) return 0;
-  return community.mentions ?? community.baseline;
+  return community.threads?.[rootId] ?? community.baseline;
 }
 
-/**
- * Advance the mentions cursor to `ms`. Monotonic like `markRead`.
- */
-export function markMentionsRead(pubkey: string, cid: string, ms: number) {
+/** Advance a thread's cursor to `ms`. No-ops when the stored cursor is already at or past `ms`. */
+export function markThreadRead(pubkey: string, cid: string, rootId: string, ms: number) {
   if (!pubkey) return;
   const state = getReadState(pubkey);
-  const community = state[cid] ?? { baseline: ms, channels: {} };
-  const current = community.mentions ?? community.baseline;
+  const community = state[cid] ?? { baseline: ms };
+  const current = community.threads?.[rootId] ?? community.baseline;
   if (current >= ms) return;
   write(pubkey, {
     ...state,
-    [cid]: { ...community, mentions: ms },
+    [cid]: { ...community, threads: { ...community.threads, [rootId]: ms } },
   });
 }
 

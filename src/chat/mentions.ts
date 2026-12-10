@@ -1,33 +1,46 @@
-// Shared mention detection: whether a chat message's content mentions a pubkey.
-//
-// Concord chat messages carry no `p` tags that are *mentions* — the gift wrap's
-// only `p` tag is the decoy recipient — so a mention only exists as a NIP-19
-// `nostr:` token in the content. The composer inserts `nostr:npub…` links and
-// the message factory turns those into `p` tags, but those `p` tags are used as
-// a fast index/filter for the mentions view, NOT as proof of a content mention.
-// This function is the content-confirmation step: it parses the NAST and checks
-// for a `mention` node whose decoded pubkey matches.
-//
-// Parsing is gated on a cheap substring test so the common (unmentioned) message
-// costs a scan rather than a full NAST parse.
+// Shared mention detection over the SDK's `attentionReasons`: whether a chat message
+// mentions the reader by a `nostr:` profile link in its current text, or by a Role
+// mention that counts under CORD-04 §8 for a Role they hold.
 
-import { kinds } from "nostr-tools";
-import { getParsedContent } from "applesauce-content/text";
-import type { Content } from "applesauce-content/nast";
-import { getPubkeyFromDecodeResult } from "applesauce-core/helpers";
+import { PERM, type Role } from "@applesauce/concord";
+import { attentionReasons } from "@applesauce/concord/helpers";
+import { hasRoleTags } from "../helpers/role-mentions";
+
+/** The reader context `attentionReasons` needs (CORD-04 §8 for roles); see `useRoleMentionContext`. */
+export interface RoleMentionContext {
+  /** The community's verified standing Roles (`community.standingRoles$`). */
+  roles: readonly Role[];
+  /** The standing Roles the current user holds. */
+  myRoles: ReadonlySet<string>;
+  banned: ReadonlySet<string>;
+  /** Whether an author verifiably holds MENTION_EVERYONE (`admin.hasPerm`). */
+  mayMentionAny: (author: string) => boolean;
+}
+
+const NONE: ReadonlySet<string> = new Set();
+/** Before roles and bans load, only direct profile links count. */
+const NO_ROLES: RoleMentionContext = { roles: [], myRoles: NONE, banned: NONE, mayMentionAny: () => false };
 
 /**
- * Whether `content` contains a NIP-19 `nostr:` mention of `pubkey`.
+ * Whether a message mentions `pubkey`. Only the `mention` and `role` reasons count here;
+ * replies and thread activity don't. `content` is the current (possibly edited) text and
+ * `tags` the original rumor's.
  */
-export function mentions(content: string, pubkey: string): boolean {
-  if (!pubkey || !content.includes("nostr:")) return false;
-  try {
-    const root = getParsedContent({ kind: kinds.ChatMessage, content, tags: [], created_at: 0 });
-    return root.children.some(
-      (node: Content) => node.type === "mention" && getPubkeyFromDecodeResult(node.decoded) === pubkey,
-    );
-  } catch {
-    /* An unparseable pointer is not a mention. */
-    return false;
-  }
+export function mentionsMe(
+  message: { author: string; content: string; tags?: string[][]; kind?: number },
+  pubkey: string,
+  ctx: RoleMentionContext = NO_ROLES,
+): boolean {
+  if (!pubkey) return false;
+  const tags = message.tags ?? [];
+  const reasons = attentionReasons({ kind: message.kind ?? 9, pubkey: message.author, tags }, message.content, {
+    me: pubkey,
+    heldRoles: ctx.myRoles,
+    roles: ctx.roles,
+    // Only Role mentions read the author's permissions; skip the lookup otherwise.
+    authorPermissions: hasRoleTags(tags) && ctx.mayMentionAny(message.author) ? PERM.MENTION_EVERYONE : 0n,
+    authorBanned: ctx.banned.has(message.author),
+    threads: NONE,
+  });
+  return reasons.includes("mention") || reasons.includes("role");
 }

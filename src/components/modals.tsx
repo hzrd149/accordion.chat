@@ -12,6 +12,7 @@ import { describeSignerRequest, nextSignerRequestId, signerApprovalHint, signerR
 import { COMMUNITY_LIST_KIND, ENCRYPTED_SEAL_KIND, PLAINTEXT_SEAL_KIND, rumorMs } from "@applesauce/concord/helpers";
 import { CommunityRootUnverifiedError } from "@applesauce/concord";
 import type { ChatMessage } from "../chat/fold";
+import { TOPIC_MAX_BYTES, utf8Length } from "../views/channel-settings/shared";
 
 export function Modal({ children, onClose, className = "" }: { children: ReactNode; onClose: () => void; className?: string }) {
   return (
@@ -120,14 +121,6 @@ export function RawEventModal({ message, onClose }: { message: ChatMessage; onCl
   );
 }
 
-const CREATION_STEPS = [
-  ["Generating community keys", "Community keys generated"],
-  ["Signing community metadata", "Community metadata signed"],
-  ["Setting up pins and #general", "Default channel initialized"],
-  ["Signing your membership", "Owner membership initialized"],
-  ["Saving and syncing your community keys", "Creation finished"],
-] as const;
-
 export function CreateCommunityModal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
   const client = useConcord();
   const [name, setName] = useState("");
@@ -135,54 +128,26 @@ export function CreateCommunityModal({ onClose, onCreated }: { onClose: () => vo
   const [relays, setRelays] = useState("wss://relay.damus.io\nwss://nos.lol");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [completed, setCompleted] = useState(0);
   const [createdId, setCreatedId] = useState<string>();
-  const progressSubscription = useRef<Subscription | null>(null);
-  useEffect(() => () => progressSubscription.current?.unsubscribe(), []);
 
   async function create() {
     if (busy) return;
     setBusy(true);
     setError("");
-    setCompleted(0);
-    const subscriptions = new Subscription();
-    progressSubscription.current = subscriptions;
+    const existing = new Set(client.communities$.value.map((state) => state.material.community_id));
     try {
       const relayList = relays.split("\n").map((r) => r.trim()).filter(Boolean);
-      const existing = new Set(client.communities$.value.map((state) => state.material.community_id));
-      let observed = false;
-      const advance = (step: number) => setCompleted((previous) => Math.max(previous, step));
-      // The SDK has no creation-progress callback. Discover the new local engine,
-      // then observe its actual milestones; never infer progress from a timer.
-      subscriptions.add(client.communities$.subscribe((states) => {
-        if (observed) return;
-        const state = states.find(({ material }) =>
-          !existing.has(material.community_id) && material.owner === client.pubkey && material.name === name.trim(),
-        );
-        if (!state) return;
-        const community = client.getCommunity(state.material.community_id);
-        if (!community) return;
-        observed = true;
-        setCreatedId(community.communityId);
-        advance(1);
-        subscriptions.add(community.metadata$.subscribe((metadata) => {
-          if (metadata) advance(2);
-        }));
-        subscriptions.add(community.channelViews$.subscribe((channels) => {
-          if (channels.length) advance(3);
-        }));
-        subscriptions.add(community.members$.subscribe((members) => {
-          if (members.has(client.pubkey)) advance(4);
-        }));
-      }));
+      // Concord founds the community privately and lists it only once every setup
+      // event is confirmed; an interrupted creation resumes on the next start.
       const community = await client.createNewCommunity(name.trim(), description.trim(), relayList);
-      advance(CREATION_STEPS.length);
       onCreated(community.communityId);
     } catch (e) {
+      // A failure after promotion (list delivery) still leaves a usable community.
+      const created = client.communities$.value.find(({ material }) =>
+        !existing.has(material.community_id) && material.owner === client.pubkey && material.name === name.trim());
+      setCreatedId(created?.material.community_id);
       setError((e as Error).message);
       setBusy(false);
-    } finally {
-      subscriptions.unsubscribe();
     }
   }
 
@@ -191,27 +156,10 @@ export function CreateCommunityModal({ onClose, onCreated }: { onClose: () => vo
       <h2 className="text-lg font-bold">Create a community</h2>
       <p className="text-sm opacity-60 mb-5">Your community, your rules. It's yours forever — you're the owner.</p>
       {error && <div className="alert alert-error text-sm mb-3">{error}</div>}
-      {(busy || error || completed > 0) && (
-        <div className="rounded-box bg-base-200 p-4 mb-4" aria-busy={busy}>
-          <progress
-            className={`progress w-full ${error ? "progress-error" : "progress-primary"}`}
-            value={completed}
-            max={CREATION_STEPS.length}
-            aria-label="Community creation progress"
-          />
-          <ol className="mt-3 space-y-2 text-sm" aria-live="polite" aria-relevant="additions text">
-            {CREATION_STEPS.slice(0, Math.min(completed + 1, CREATION_STEPS.length)).map(([pending, done], index) => (
-              <li key={pending} className="flex items-center gap-2">
-                {index < completed
-                  ? <Check className="size-4 shrink-0 text-success" aria-hidden="true" />
-                  : busy
-                    ? <span className="loading loading-spinner loading-xs shrink-0" aria-hidden="true" />
-                    : <span className="size-4 shrink-0 text-error" aria-hidden="true">!</span>}
-                <span>{index < completed ? done : error ? `${pending} — interrupted` : `${pending}…`}</span>
-              </li>
-            ))}
-          </ol>
-          {busy && <p className="mt-3 text-xs opacity-60">Signing and relay synchronization can take a little while. Check your signer for approval requests.</p>}
+      {busy && (
+        <div className="rounded-box bg-base-200 p-4 mb-4" aria-busy="true">
+          <progress className="progress progress-primary w-full" aria-label="Creating community" />
+          <p className="mt-3 text-xs opacity-60">Signing and relay synchronization can take a little while. Check your signer for approval requests.</p>
         </div>
       )}
       <fieldset disabled={busy || !!createdId}>
@@ -506,16 +454,21 @@ export function CreateChannelModal({ cid, category: initialCategory, onClose }: 
   const [priv, setPriv] = useState(false);
   const [view, setView] = useState<"chat" | "forum">("chat");
   const [category, setCategory] = useState(initialCategory ?? "");
+  const [topic, setTopic] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const topicText = topic.trim();
+  const topicTooLong = utf8Length(topicText) > TOPIC_MAX_BYTES;
 
   async function create() {
-    if (!community) return;
+    if (!community || topicTooLong) return;
     setBusy(true);
     setError("");
     try {
       const slug = name.trim().toLowerCase().replace(/\s+/g, "-");
-      const channelId = await community.admin.createChannel(slug, { private: priv, view, category: category || undefined });
+      const channelId = await community.admin.createChannel(slug, {
+        private: priv, view, category: category || undefined, topic: topicText || undefined,
+      });
       // A legacy private channel's membership is a channel-scoped role (CORD-04 §2,
       // see chat/channel-roles.ts): mint it and self-grant so the creator is roster
       // member #1. Roles v2 has no scoped roles; public channels need none.
@@ -551,6 +504,13 @@ export function CreateChannelModal({ cid, category: initialCategory, onClose }: 
         <label className="label text-xs font-semibold uppercase opacity-70">Channel name</label>
         <input className="input input-bordered w-full" value={name} onChange={(e) => setName(e.target.value)} placeholder="new-channel" autoFocus maxLength={64} />
       </div>
+      <div className="mb-4">
+        <label className="label text-xs font-semibold uppercase opacity-70" htmlFor="create-channel-topic">Topic (optional)</label>
+        <textarea id="create-channel-topic" rows={2} value={topic} onChange={(e) => setTopic(e.target.value)}
+          className={`textarea textarea-bordered w-full ${topicTooLong ? "textarea-error" : ""}`}
+          placeholder={view === "forum" ? "What this forum is for" : "What this channel is about"} />
+        {topicTooLong && <p className="text-xs text-error mt-1">Topic is too long (at most {TOPIC_MAX_BYTES} bytes).</p>}
+      </div>
       {rolesV2 && liveCategories.length > 0 && (
         <div className="mb-4">
           <label className="label text-xs font-semibold uppercase opacity-70">Category</label>
@@ -570,7 +530,7 @@ export function CreateChannelModal({ cid, category: initialCategory, onClose }: 
         <button className="btn btn-ghost" onClick={onClose}>
           Cancel
         </button>
-        <button className="btn btn-primary" onClick={create} disabled={!name.trim() || busy}>
+        <button className="btn btn-primary" onClick={create} disabled={!name.trim() || topicTooLong || busy}>
           Create
         </button>
       </div>

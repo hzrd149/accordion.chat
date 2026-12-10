@@ -11,7 +11,7 @@ function layout(): MessageLayout {
     message: foldChannel([{
       rumor: { id: "message", kind: 9, pubkey: "alice", content: "hello", tags: [], created_at: 1 },
       content: "hello",
-    }], []).messages[0],
+    }]).messages[0],
     showHeader: true, groupStart: false, divider: false,
   };
 }

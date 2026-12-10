@@ -106,20 +106,64 @@ export const ChannelMentionNode = Node.create<MentionOptions>({
   },
 });
 
-/** The editor's schema: plain paragraphs, line breaks, undo and mentions. */
-export function messageEditorExtensions(mention: Node<MentionOptions> = MentionNode, channel: Node<MentionOptions> = ChannelMentionNode): Extensions {
-  return [Document, Paragraph, Text, HardBreak, UndoRedo, mention, channel];
+/** A Role mention as stored: its id (kept in the draft's `roles`) and the name its text spells. */
+export interface RoleMentionAttrs {
+  id: string;
+  name: string;
 }
 
-function lineContent(line: string): JSONContent[] | undefined {
+/**
+ * An inline, atomic Role mention (CORD-03 §3) that serializes as `@Name`. The text alone
+ * doesn't say which Role it is; the composer keeps the ids in the draft's `roles`.
+ */
+export const RoleMentionNode = Node.create<MentionOptions>({
+  name: "roleMention",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: false,
+  addOptions: () => ({ community: undefined }),
+  addAttributes: () => ({
+    id: { default: null, parseHTML: (el) => el.getAttribute("data-role-id"), renderHTML: (a) => ({ "data-role-id": a.id }) },
+    name: { default: "", parseHTML: (el) => el.getAttribute("data-role-name"), renderHTML: (a) => ({ "data-role-name": a.name }) },
+  }),
+  parseHTML: () => [{ tag: 'span[data-type="roleMention"]' }],
+  renderHTML: ({ node, HTMLAttributes }) => ["span", mergeAttributes(HTMLAttributes, { "data-type": "roleMention" }), `@${node.attrs.name}`],
+  renderText: ({ node }) => `@${node.attrs.name}`,
+});
+
+/** The editor's schema: plain paragraphs, line breaks, undo and mentions. */
+export function messageEditorExtensions(
+  mention: Node<MentionOptions> = MentionNode,
+  channel: Node<MentionOptions> = ChannelMentionNode,
+  role: Node<MentionOptions> = RoleMentionNode,
+): Extensions {
+  return [Document, Paragraph, Text, HardBreak, UndoRedo, mention, channel, role];
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function roleMatches(line: string, roles: readonly RoleMentionAttrs[]) {
+  const named = roles.filter((r) => r.name).sort((a, b) => b.name.length - a.name.length);
+  if (!named.length) return [];
+  const pattern = new RegExp(`@(${named.map((r) => escapeRegExp(r.name)).join("|")})`, "g");
+  return Array.from(line.matchAll(pattern), (match) => ({
+    match, type: "roleMention", attrs: named.find((r) => r.name === match[1]) as RoleMentionAttrs | undefined,
+  }));
+}
+
+function lineContent(line: string, roles: readonly RoleMentionAttrs[]): JSONContent[] | undefined {
   const parts: JSONContent[] = [];
   let last = 0;
   const matches = [
-    ...Array.from(line.matchAll(STORED_MENTION), (match) => ({ match, type: "nprofile", attrs: mentionAttrs(match[1]) })),
-    ...Array.from(line.matchAll(CHANNEL_MENTION), (match) => ({ match, type: "channelMention", attrs: { id: match[1] } })),
+    ...Array.from(line.matchAll(STORED_MENTION), (match) => ({ match, type: "nprofile", attrs: mentionAttrs(match[1]) as object | undefined })),
+    ...Array.from(line.matchAll(CHANNEL_MENTION), (match) => ({ match, type: "channelMention", attrs: { id: match[1] } as object | undefined })),
+    ...roleMatches(line, roles),
   ].sort((a, b) => a.match.index - b.match.index);
   for (const { match, type, attrs } of matches) {
-    if (!attrs) continue;
+    if (!attrs || match.index < last) continue;
     if (match.index > last) parts.push({ type: "text", text: line.slice(last, match.index) });
     parts.push({ type, attrs });
     last = match.index + match[0].length;
@@ -128,9 +172,30 @@ function lineContent(line: string): JSONContent[] | undefined {
   return parts.length ? parts : undefined;
 }
 
-/** Stored message text → editor document, one paragraph per line. */
-export function textToDoc(text: string): JSONContent {
-  return { type: "doc", content: text.split("\n").map((line) => ({ type: "paragraph", content: lineContent(line) })) };
+/**
+ * Stored message text → editor document, one paragraph per line. `@Name` becomes a Role
+ * chip only for `roles`, the ones the draft says it mentions.
+ */
+export function textToDoc(text: string, roles: readonly RoleMentionAttrs[] = []): JSONContent {
+  return { type: "doc", content: text.split("\n").map((line) => ({ type: "paragraph", content: lineContent(line, roles) })) };
+}
+
+/** The Roles the document mentions, once each, in order. */
+export function docRoleIds(editor: Editor): string[] {
+  const ids: string[] = [];
+  editor.state.doc.descendants((node) => {
+    if (node.type.name === "roleMention" && node.attrs.id && !ids.includes(node.attrs.id)) ids.push(node.attrs.id);
+  });
+  return ids;
+}
+
+/** Replace an `@query` with a Role chip and a trailing space. */
+export function insertRoleMention(editor: Editor, range: { from: number; to: number }, role: RoleMentionAttrs): boolean {
+  if (!/^[0-9a-f]{64}$/.test(role.id) || !role.name) return false;
+  return editor.chain().focus().insertContentAt(range, [
+    { type: "roleMention", attrs: { id: role.id, name: role.name } },
+    { type: "text", text: " " },
+  ]).run();
 }
 
 /** Editor document → stored message text. */

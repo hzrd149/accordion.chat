@@ -253,11 +253,16 @@ function RoleDetail({ cid, role, roles, onBack }: { cid: string; role: Role; rol
   const holders = [...members].filter((m) => (grants.get(m) ?? []).includes(role.role_id)).sort();
 
   // One draft across the Permissions and Display tabs, saved from a bar that only appears once something changed.
-  const seed = () => ({ name: role.name, color: colorHex(role.color), position: String(rank), perms: permSet(role.permissions) });
+  // `mentionable` is a Roles v2 field (CORD-04 §2); legacy roles have none.
+  const ranked = role.rank !== undefined;
+  const mentionable = role.rank !== undefined && role.mentionable === true;
+  const seed = () => ({
+    name: role.name, color: colorHex(role.color), position: String(rank), perms: permSet(role.permissions), mentionable,
+  });
   const [draft, setDraft] = useState(seed);
   const original = seed();
   const dirty = draft.name !== original.name || draft.color !== original.color || draft.position !== original.position ||
-    permBits(draft.perms) !== permBits(original.perms);
+    permBits(draft.perms) !== permBits(original.perms) || draft.mentionable !== original.mentionable;
   const [saving, setSaving] = useState(false);
 
   async function save() {
@@ -270,6 +275,7 @@ function RoleDetail({ cid, role, roles, onBack }: { cid: string; role: Role; rol
         ...(role.rank === undefined ? roleOrderPatch(role, draft.position) : {}),
         permissions: permBits(draft.perms),
         color: Number.isFinite(parsed) ? parsed : 0,
+        ...(ranked ? { mentionable: draft.mentionable } : {}),
       });
       toastSuccess("Role saved");
     } catch (e) {
@@ -280,7 +286,7 @@ function RoleDetail({ cid, role, roles, onBack }: { cid: string; role: Role; rol
   }
 
   // Adopt remote edits while nothing is pending locally.
-  const remote = `${role.name}|${role.color}|${rank}|${role.permissions}`;
+  const remote = `${role.name}|${role.color}|${rank}|${role.permissions}|${mentionable}`;
   useEffect(() => {
     if (!dirty) setDraft(seed());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -316,6 +322,7 @@ function RoleDetail({ cid, role, roles, onBack }: { cid: string; role: Role; rol
           name={draft.name}
           color={draft.color}
           position={draft.position}
+          mentionable={ranked ? draft.mentionable : undefined}
           onChange={(patch) => setDraft({ ...draft, ...patch })}
           memberCount={holders.length}
           onDeleted={onBack}
@@ -381,9 +388,28 @@ function PermissionEditor({ perms, editable, onChange }: { perms: Set<PermName>;
   );
 }
 
-function RoleDisplay({ cid, role, roles, canManage, name, color, position, onChange, memberCount, onDeleted }: {
+/** Whether any member may @mention the role and notify its holders (CORD-04 §2, §8). */
+function MentionableSetting({ value, editable, onChange }: { value: boolean; editable: boolean; onChange?: (value: boolean) => void }) {
+  return (
+    <label className={`flex items-center gap-3 ${editable ? "cursor-pointer" : ""}`}>
+      <span className="flex-1">
+        <span className="block font-medium">Anyone can mention this role</span>
+        <span className="block text-sm opacity-70">
+          Members without Mention everyone can @mention it and notify its holders. Otherwise their mention shows as plain text.
+        </span>
+      </span>
+      <input type="checkbox" className="toggle toggle-primary" checked={value} disabled={!editable}
+        onChange={(e) => onChange?.(e.target.checked)} />
+    </label>
+  );
+}
+
+function RoleDisplay({ cid, role, roles, canManage, name, color, position, mentionable, onChange, memberCount, onDeleted }: {
   cid: string; role: Role; roles: Role[]; canManage: boolean; name: string; color: string; position: string;
-  onChange: (patch: { name?: string; color?: string; position?: string }) => void; memberCount: number; onDeleted: () => void;
+  /** Undefined for a legacy role, which has no mention setting. */
+  mentionable: boolean | undefined;
+  onChange: (patch: { name?: string; color?: string; position?: string; mentionable?: boolean }) => void;
+  memberCount: number; onDeleted: () => void;
 }) {
   const community = useCommunity(cid);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -395,6 +421,7 @@ function RoleDisplay({ cid, role, roles, canManage, name, color, position, onCha
       <dl className="space-y-4">
         <div><dt className="text-xs font-semibold uppercase opacity-70">Name</dt><dd>{role.name}</dd></div>
         <div><dt className="text-xs font-semibold uppercase opacity-70">Hierarchy</dt><dd>{index + 1} of {roles.length}</dd></div>
+        {mentionable !== undefined && <MentionableSetting value={mentionable} editable={false} />}
       </dl>
     );
   }
@@ -436,6 +463,9 @@ function RoleDisplay({ cid, role, roles, canManage, name, color, position, onCha
           <input className="input input-bordered w-32" type="number" min={1} value={position} onChange={(e) => onChange({ position: e.target.value })} />
         )}
       </div>
+      {mentionable !== undefined && (
+        <MentionableSetting value={mentionable} editable onChange={(value) => onChange({ mentionable: value })} />
+      )}
       <div className="flex items-center gap-4 rounded-box border border-error/40 p-4">
         <div className="flex-1">
           <div className="font-semibold">Delete role</div>

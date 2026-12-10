@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { markdownPreview } from "../../helpers/markdown";
 import { MessageSquare, MoreVertical, Pin, Pencil, Reply, SmilePlus, Trash2, X } from "lucide-react";
 import { use$ } from "applesauce-react/hooks";
-import { sendEditWithEmojis } from "../../chat/actions";
 import { RawEventModal } from "../../components/modals";
 import { clockTime, colorFor, formatTime } from "../../helpers/util";
 import { UserAvatar, UserName } from "../../components/User";
@@ -124,7 +124,12 @@ export const ChannelMessage = memo(function ChannelMessage({
   async function saveEdit() {
     const value = editText.trim();
     setEditing(false);
-    if (value) await sendEditWithEmojis(community, channelId, m.id, value, favorites);
+    if (!value) return;
+    setActionError("");
+    const channel = community?.getChannel(channelId);
+    if (!channel) { setActionError("The channel is unavailable"); return; }
+    try { await channel.editMessage(m.id, value, favorites); }
+    catch (error) { setActionError(String(error)); }
   }
 
   return (
@@ -191,7 +196,7 @@ export const ChannelMessage = memo(function ChannelMessage({
         ) : (
           <>
             {subject !== undefined && <h3 className="break-words font-semibold">{displaySubject(subject)}</h3>}
-            <MessageContent community={community} channelId={channelId} text={m.edited ?? m.content} attachments={m.attachments} emojiTags={m.emojiTags} />
+            <MessageContent community={community} channelId={channelId} text={m.edited ?? m.content} attachments={m.attachments} emojiTags={m.emojiTags} mentionSource={m.raw} />
             {m.edited && <span className="text-[11px] text-base-content/60"> (edited)</span>}
           </>
         )}
@@ -300,7 +305,7 @@ export const ChannelMessage = memo(function ChannelMessage({
                 <div className="font-semibold truncate" style={{ color: colorFor(m.author) }}>
                   <UserName pubkey={m.author} community={community} />
                 </div>
-                <div className="text-sm text-base-content/70 line-clamp-2">{m.deleted ? "(message deleted)" : m.edited ?? m.content}</div>
+                <div className="text-sm text-base-content/70 line-clamp-2">{m.deleted ? "(message deleted)" : markdownPreview(m.edited ?? m.content)}</div>
               </div>
               <button className="btn btn-ghost btn-sm btn-circle shrink-0" title="Close" onClick={() => setDrawerOpen(false)}>
                 <X size={18} />

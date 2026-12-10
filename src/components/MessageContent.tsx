@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { getParsedContent } from "applesauce-content/text";
 import type { Content } from "applesauce-content/nast";
 import {
@@ -22,6 +22,24 @@ import { shortNpub } from "../helpers/util";
 import { UserAvatar, UserName } from "./User";
 import { CHANNEL_MENTION } from "../helpers/channel-mentions";
 import { ChannelMention } from "./ChannelMention";
+import { useRoleMentions } from "../hooks/use-role-mentions";
+import { splitRoleMentions, type MentionedRole } from "../helpers/role-mentions";
+import { roleColor } from "../helpers/roles";
+import type { Nodes as MdNodes, PhrasingContent, RootContent } from "mdast";
+import { isAutolink, parseMarkdown, plainText, safeLinkHref, sourceOf } from "../helpers/markdown";
+
+/** A valid role mention, tinted with the role's colour (or the theme's primary when it has none). */
+function RoleMention({ role }: { role: MentionedRole }) {
+  const color = roleColor(role.color);
+  return (
+    <span
+      className={`rounded px-0.5 font-medium ${color ? "" : "text-primary bg-primary/15"}`}
+      style={color ? { color, backgroundColor: `${color}26` } : undefined}
+    >
+      @{role.name}
+    </span>
+  );
+}
 
 // Renders a chat message: applesauce-content parses the text into a NAST tree,
 // and any link whose URL matches a NIP-92 attachment is rendered as decrypted
@@ -38,6 +56,23 @@ const TILE =
 const TILE_MEDIA = "w-full h-full object-cover block m-0";
 const LINK_CLASS = "text-info hover:text-info/80 underline underline-offset-2";
 const MAX_EMBED_DEPTH = 1;
+/** Past about a screenful of text, a message folds behind "Read more". */
+const LONG_CHARS = 1500;
+const LONG_LINES = 20;
+export function isLongMessage(text: string): boolean {
+  if (text.length > LONG_CHARS) return true;
+  let lines = 1;
+  for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) if (++lines > LONG_LINES) return true;
+  return false;
+}
+
+/** Blank lines between two blocks, as written, so each one shows as an empty line. */
+function blankLines(prev: MdNodes | undefined, next: MdNodes): number {
+  const end = prev?.position?.end.line;
+  const start = next.position?.start.line;
+  return end === undefined || start === undefined ? 0 : Math.max(0, start - end - 1);
+}
+const HEADING_SIZES = ["text-xl", "text-lg", "text-base"];
 
 type NostrPointer = EventPointer | AddressPointer;
 
@@ -78,6 +113,7 @@ function AttachmentView({
     <div role="status" className="mt-1.5 rounded-lg bg-base-200 p-3 text-xs text-base-content/60">
       Attachment unavailable ({unavailable}).
       {unavailable === "download-failed" && " Check the media server connection."}
+      {unavailable === "refused" && " Local or private server blocked."}
     </div>
   );
   if (!src)
@@ -414,29 +450,41 @@ export const MessageContent = memo(function MessageContent({
   emojiTags,
   community,
   channelId,
+  mentionSource,
+  collapse = true,
 }: {
   text: string;
   attachments: MediaAttachment[];
   emojiTags?: string[][];
   community?: ConcordCommunity;
   channelId?: string;
+  /** The original rumor, whose `role` tags and author decide which `@Role` mentions count. */
+  mentionSource?: { pubkey: string; tags: string[][] };
+  /** Fold a long message behind "Read more" (off where the message is the page, e.g. a forum post). */
+  collapse?: boolean;
 }) {
-  // Parse against a minimal event template so applesauce's `emojis` transformer
-  // can resolve `:shortcode:` against the message's NIP-30 emoji tags.
-  const root = useMemo(
-    () => {
-      const children: (Content | { type: "channelMention"; id: string })[] = [];
-      const parse = (content: string) => getParsedContent({ kind: 9, content, tags: emojiTags ?? [], created_at: 0 }).children;
-      let last = 0;
-      if (community) for (const match of text.matchAll(CHANNEL_MENTION)) {
-        children.push(...parse(text.slice(last, match.index)), { type: "channelMention", id: match[1] });
-        last = match.index + match[0].length;
-      }
-      children.push(...parse(text.slice(last)));
-      return { children };
-    },
-    [text, emojiTags, community],
-  );
+  const long = collapse && isLongMessage(text);
+  const [expanded, setExpanded] = useState(false);
+  const folded = long && !expanded;
+  const roles = useRoleMentions(community, mentionSource, text);
+  type Node = Content | { type: "channelMention"; id: string } | { type: "roleMention"; role: MentionedRole };
+  // Inline parse of one run of plain text: channel and role mentions, then applesauce's
+  // NIP-19 mentions, links and NIP-30 `:shortcode:` emoji (resolved against the message's
+  // emoji tags through a minimal event template).
+  const parseInline = useCallback((value: string): Node[] => {
+    const children: Node[] = [];
+    const parse = (content: string) => splitRoleMentions(content, roles).flatMap((part): Node[] => typeof part === "string"
+      ? getParsedContent({ kind: 9, content: part, tags: emojiTags ?? [], created_at: 0 }).children
+      : [{ type: "roleMention", role: part }]);
+    let last = 0;
+    if (community) for (const match of value.matchAll(CHANNEL_MENTION)) {
+      children.push(...parse(value.slice(last, match.index)), { type: "channelMention", id: match[1] });
+      last = match.index + match[0].length;
+    }
+    children.push(...parse(value.slice(last)));
+    return children;
+  }, [emojiTags, community, roles]);
+  const markdown = useMemo(() => parseMarkdown(text), [text]);
   const withUrl = useMemo(
     () => attachments.filter((a): a is UrlAttachment => Boolean(a.url)),
     [attachments],
@@ -459,110 +507,84 @@ export const MessageContent = memo(function MessageContent({
   const lightboxSlides = authorizedMediaSlides(lightbox?.slides,
     [...sources.values()].flatMap((value) => "src" in value ? [value.src] : []));
 
-  // Build an interleaved list of text nodes and media attachments; a second pass
+  let key = 0;
+  const nextKey = () => `n${key++}`;
+
+  // Inline content is a list of text nodes and media attachments; `layout` then
   // coalesces consecutive runs of image/video media into a gallery grid.
   type Item = { media: UrlAttachment } | { node: React.ReactNode };
-  const items: Item[] = [];
-  root.children.forEach((node, i: number) => {
-    if (node.type === "channelMention") {
-      items.push({ node: <ChannelMention key={i} community={community} id={node.id} link /> });
-    } else if (node.type === "link") {
+  const media = (att: UrlAttachment): Item => {
+    rendered.add(att.url);
+    return { media: att };
+  };
+  const inlineItems = (value: string): Item[] => parseInline(value).flatMap((node): Item[] => {
+    const k = nextKey();
+    if (node.type === "roleMention") return [{ node: <RoleMention key={k} role={node.role} /> }];
+    if (node.type === "channelMention") return [{ node: <ChannelMention key={k} community={community} id={node.id} link /> }];
+    if (node.type === "link") {
       const att = byUrl.get(node.href);
-      if (att) {
-        rendered.add(att.url);
-        items.push({ media: att });
-      } else {
-        items.push({
-          node: (
-            <a key={i} href={node.href} target="_blank" rel="noreferrer" className={LINK_CLASS}>
-              {node.value}
-            </a>
-          ),
-        });
-      }
-    } else if (node.type === "gallery") {
-      node.links.forEach((href, j) => {
+      return [att ? media(att) : {
+        node: <a key={k} href={node.href} target="_blank" rel="noreferrer" className={LINK_CLASS}>{node.value}</a>,
+      }];
+    }
+    if (node.type === "gallery") {
+      return node.links.map((href, j): Item => {
         const att = byUrl.get(href);
-        if (att) {
-          rendered.add(att.url);
-          items.push({ media: att });
-        } else {
-          items.push({
-            node: (
-              <a key={`${i}-${j}`} href={href} target="_blank" rel="noreferrer" className={LINK_CLASS}>
-                {href}
-              </a>
-            ),
-          });
-        }
+        return att ? media(att) : {
+          node: <a key={`${k}-${j}`} href={href} target="_blank" rel="noreferrer" className={LINK_CLASS}>{href}</a>,
+        };
       });
-    } else if (node.type === "mention") {
+    }
+    if (node.type === "mention") {
       // NIP-19 mention. Profile pointers stay inline; event/address pointers
       // become linked event embeds with kind-specific previews.
       const pointer = pointerFromMention(node.encoded);
-      if (pointer) {
-        items.push({ node: <NostrEventEmbed key={i} pointer={pointer} encoded={node.encoded} /> });
-      } else {
-        const pubkey = getPubkeyFromDecodeResult(node.decoded);
-        if (pubkey) {
-          items.push({
-            node: (
-              <span key={i} className="text-primary bg-primary/15 rounded px-0.5 font-medium">
-                @<UserName pubkey={pubkey} community={community} />
-              </span>
-            ),
-          });
-        } else {
-          items.push({ node: <span key={i}>{node.encoded}</span> });
-        }
-      }
-    } else if (node.type === "emoji") {
+      if (pointer) return [{ node: <NostrEventEmbed key={k} pointer={pointer} encoded={node.encoded} /> }];
+      const pubkey = getPubkeyFromDecodeResult(node.decoded);
+      return [{
+        node: pubkey ? (
+          <span key={k} className="text-primary bg-primary/15 rounded px-0.5 font-medium">
+            @<UserName pubkey={pubkey} community={community} />
+          </span>
+        ) : <span key={k}>{node.encoded}</span>,
+      }];
+    }
+    if (node.type === "emoji") {
       // NIP-30 custom emoji — render the tagged image inline.
       const e = node as unknown as { url: string; code: string; raw: string };
-      items.push({
-        node: <img key={i} className="h-[1.35em] w-auto align-middle object-contain" src={e.url} alt={e.raw} title={e.code} loading="lazy" />,
-      });
-    } else {
-      // text / mention / hashtag — render the raw written form.
-      const value = "value" in node ? (node as { value?: string }).value : undefined;
-      if (value) items.push({ node: <span key={i}>{value}</span> });
+      return [{ node: <img key={k} className="h-[1.35em] w-auto align-middle object-contain" src={e.url} alt={e.raw} title={e.code} loading="lazy" /> }];
     }
+    // text / hashtag — render the raw written form.
+    const written = "value" in node ? (node as { value?: string }).value : undefined;
+    return written ? [{ node: <span key={k}>{written}</span> }] : [];
   });
 
-  // Attachments whose URL never appeared in the text (e.g. other clients) get
-  // appended so they're never silently dropped.
-  withUrl.filter((a) => !rendered.has(a.url)).forEach((att) => items.push({ media: att }));
-
-  // Coalesce consecutive image/video media into gallery grids. Text between two
-  // images breaks the run, so only truly adjacent media tile together.
-  const out: React.ReactNode[] = [];
-  let run: UrlAttachment[] = [];
-  let key = 0;
-  const flushRun = () => {
-    if (run.length === 0) return;
-    if (run.length === 1) {
-      const att = run[0];
-      out.push(
-        <AttachmentView
-          key={`m${key++}`}
-          att={att}
-          src={attachmentSrc(att)}
-          unavailable={unavailable(att)}
-          onImageOpen={(src) => setLightbox({ slides: [{ src }], index: 0 })}
-        />,
-      );
-    } else {
-      const group = run;
-      const imageSlides = () => group.filter(isImageMedia).map(attachmentSrc).filter((src): src is string => Boolean(src));
-      out.push(
-        <div className="grid grid-cols-2 gap-1 mt-1.5 max-w-[min(420px,100%)]" data-count={Math.min(group.length, 4)} key={`g${key++}`}>
-          {group.map((att, j) => {
-            const src = attachmentSrc(att);
-            return (
+  const attachmentView = (att: UrlAttachment) => (
+    <AttachmentView
+      key={nextKey()}
+      att={att}
+      src={attachmentSrc(att)}
+      unavailable={unavailable(att)}
+      onImageOpen={(src) => setLightbox({ slides: [{ src }], index: 0 })}
+    />
+  );
+  const layout = (items: Item[]): React.ReactNode[] => {
+    const out: React.ReactNode[] = [];
+    let run: UrlAttachment[] = [];
+    const flushRun = () => {
+      if (run.length === 0) return;
+      if (run.length === 1) {
+        out.push(attachmentView(run[0]));
+      } else {
+        const group = run;
+        const imageSlides = () => group.filter(isImageMedia).map(attachmentSrc).filter((src): src is string => Boolean(src));
+        out.push(
+          <div className="grid grid-cols-2 gap-1 mt-1.5 max-w-[min(420px,100%)]" data-count={Math.min(group.length, 4)} key={nextKey()}>
+            {group.map((att, j) => (
               <AttachmentView
                 key={j}
                 att={att}
-                src={src}
+                src={attachmentSrc(att)}
                 unavailable={unavailable(att)}
                 gallery
                 onImageOpen={(openedSrc) => {
@@ -571,37 +593,137 @@ export const MessageContent = memo(function MessageContent({
                   setLightbox({ slides, index });
                 }}
               />
-            );
-          })}
-        </div>,
-      );
-    }
-    run = [];
-  };
-  for (const it of items) {
-    if ("media" in it && isGalleryMedia(it.media)) {
-      run.push(it.media);
-    } else {
-      flushRun();
-      if ("media" in it) {
-        const att = it.media;
-        out.push(
-          <AttachmentView
-            key={`m${key++}`}
-            att={att}
-            src={attachmentSrc(att)}
-            unavailable={unavailable(att)}
-            onImageOpen={(src) => setLightbox({ slides: [{ src }], index: 0 })}
-          />,
+            ))}
+          </div>,
         );
-      } else out.push(it.node);
+      }
+      run = [];
+    };
+    for (const it of items) {
+      if ("media" in it && isGalleryMedia(it.media)) {
+        run.push(it.media);
+      } else {
+        flushRun();
+        out.push("media" in it ? attachmentView(it.media) : it.node);
+      }
+    }
+    flushRun();
+    return out;
+  };
+
+  // Markdown: formatting wraps inline items; anything unsafe or unsupported is shown as written.
+  const literal = (node: MdNodes): Item[] => inlineItems(sourceOf(text, node));
+  const wrapped = (Tag: "em" | "strong" | "del", children: PhrasingContent[]): Item[] =>
+    [{ node: <Tag key={nextKey()}>{layout(children.flatMap(phrasing))}</Tag> }];
+  function phrasing(node: PhrasingContent): Item[] {
+    switch (node.type) {
+      case "text": return inlineItems(node.value);
+      case "break": return [{ node: <br key={nextKey()} /> }];
+      case "emphasis": return wrapped("em", node.children);
+      case "strong": return wrapped("strong", node.children);
+      case "delete": return wrapped("del", node.children);
+      case "inlineCode":
+        return [{ node: <code key={nextKey()} className="rounded bg-base-300 px-1 font-mono text-[0.9em]">{node.value}</code> }];
+      case "link": {
+        const att = byUrl.get(node.url);
+        if (att) return [media(att)];
+        if (isAutolink(node)) return inlineItems(plainText(node));
+        const href = safeLinkHref(node.url, plainText(node));
+        return href ? [{
+          node: <a key={nextKey()} href={href} title={href} target="_blank" rel="noreferrer" className={LINK_CLASS}>
+            {layout(node.children.flatMap(phrasing))}
+          </a>,
+        }] : literal(node);
+      }
+      case "image": {
+        // Remote images are not loaded (that would leak readers' addresses); show a link.
+        const att = byUrl.get(node.url);
+        if (att) return [media(att)];
+        const href = safeLinkHref(node.url, node.alt ?? "");
+        return href ? [{
+          node: <a key={nextKey()} href={href} title={href} target="_blank" rel="noreferrer" className={LINK_CLASS}>{node.alt || href}</a>,
+        }] : literal(node);
+      }
+      case "html": return inlineItems(node.value);
+      default: return literal(node);
     }
   }
-  flushRun();
+  const inlineOf = (children: PhrasingContent[]) => layout(children.flatMap(phrasing));
+  /** Sibling blocks, each separated by the blank lines written before it. */
+  const blocks = (nodes: RootContent[], tight = false) => nodes.map((node, i) => {
+    const gap = i === 0 ? 0 : blankLines(nodes[i - 1], node);
+    return block(node, tight, gap ? { marginTop: `${gap}lh` } : undefined);
+  });
+  function block(node: RootContent, tight = false, style?: React.CSSProperties): React.ReactNode {
+    const k = nextKey();
+    switch (node.type) {
+      case "paragraph":
+        return tight ? <span key={k} style={style}>{inlineOf(node.children)}</span> : <div key={k} style={style}>{inlineOf(node.children)}</div>;
+      case "heading":
+        return <div key={k} role="heading" aria-level={node.depth} style={style} className={`font-bold ${HEADING_SIZES[node.depth - 1] ?? ""}`}>{inlineOf(node.children)}</div>;
+      case "blockquote":
+        return <blockquote key={k} style={style} className={`border-l-4 border-base-300 pl-3 text-base-content/80`}>{blocks(node.children)}</blockquote>;
+      case "list": {
+        const items = node.children.map((item, i) => {
+          const gap = i === 0 ? 0 : blankLines(node.children[i - 1], item);
+          return (
+            <li key={nextKey()} style={gap ? { marginTop: `${gap}lh` } : undefined}>
+              {item.checked != null && <input type="checkbox" className="checkbox checkbox-xs mr-1.5 align-middle" checked={item.checked} readOnly disabled />}
+              {blocks(item.children, !node.spread && !item.spread)}
+            </li>
+          );
+        });
+        return node.ordered
+          ? <ol key={k} start={node.start ?? undefined} style={style} className={`list-decimal pl-6`}>{items}</ol>
+          : <ul key={k} style={style} className={`list-disc pl-6`}>{items}</ul>;
+      }
+      case "code":
+        return <pre key={k} style={style} className={`overflow-x-auto rounded bg-base-200 p-2 font-mono text-sm whitespace-pre`}><code>{node.value}</code></pre>;
+      case "thematicBreak":
+        return <hr key={k} style={style} className={`border-base-300`} />;
+      case "table":
+        return (
+          <div key={k} style={style} className={`overflow-x-auto`}>
+            <table className="table table-sm w-auto">
+              <tbody>
+                {node.children.map((row, r) => (
+                  <tr key={r}>
+                    {row.children.map((cell, c) => {
+                      const Cell = r === 0 ? "th" : "td";
+                      return <Cell key={c} style={{ textAlign: node.align?.[c] ?? undefined }}>{inlineOf(cell.children)}</Cell>;
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      case "html":
+        return <div key={k} style={style}>{layout(inlineItems(node.value))}</div>;
+      default:
+        return <div key={k} style={style}>{layout(literal(node))}</div>;
+    }
+  }
+
+  const out: React.ReactNode[] = blocks(markdown.children);
+  // Attachments whose URL never appeared in the text (e.g. other clients) get
+  // appended so they're never silently dropped.
+  out.push(...layout(withUrl.filter((a) => !rendered.has(a.url)).map((att) => ({ media: att }))));
 
   return (
     <>
-      <div className="whitespace-pre-wrap break-words text-base-content">{out}</div>
+      <div
+        className={`whitespace-pre-wrap break-words text-base-content ${folded ? "max-h-80 overflow-hidden [mask-image:linear-gradient(to_bottom,black_70%,transparent)]" : ""}`}
+        data-folded={folded || undefined}
+      >
+        {out}
+      </div>
+      {long && (
+        <button type="button" className="btn btn-ghost mt-1 px-2 text-primary" aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}>
+          {expanded ? "Show less" : "Read more"}
+        </button>
+      )}
       {attachments.some((attachment) => !attachment.url) && (
         <div role="status" className="mt-1.5 text-xs text-base-content/60">Attachment unavailable (invalid-descriptor).</div>
       )}

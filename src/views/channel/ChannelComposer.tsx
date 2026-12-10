@@ -1,17 +1,20 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { use$ } from "applesauce-react/hooks";
 import { Loader2, Paperclip, SmilePlus, X } from "lucide-react";
 import { UserName } from "../../components/User";
-import { MessageEditor, type MessageEditorHandle } from "../../components/MessageEditor";
+import { MessageEditor, type MessageEditorHandle, type OfferedRole } from "../../components/MessageEditor";
 import { EmojiPicker } from "../../components/EmojiPicker";
 import type { Emoji } from "../../helpers/emoji";
 import type { ConcordCommunity, ConcordChannelDraft, Media } from "@applesauce/concord";
 import { useChannelDraft } from "../../hooks/use-channel-draft";
-import { MissingChannelKeyError } from "@applesauce/concord";
+import { sendErrorText, useWriteReadiness, writeReasonText, writeRefused } from "../../hooks/use-write-readiness";
+import { MissingChannelKeyError, PERM } from "@applesauce/concord";
 import type { ReplyTarget } from "./types";
 
 // The message composer. Owns its draft state locally so keystrokes re-render only
 // this component, not the message list above it.
 export const ChannelComposer = memo(function ChannelComposer({
+  channelId,
   draft,
   channelName,
   channelPrivate,
@@ -21,6 +24,7 @@ export const ChannelComposer = memo(function ChannelComposer({
   replyTo,
   onClearReply,
 }: {
+  channelId: string;
   draft: ConcordChannelDraft;
   channelName: string | undefined;
   channelPrivate: boolean;
@@ -31,11 +35,22 @@ export const ChannelComposer = memo(function ChannelComposer({
   onClearReply: () => void;
 }) {
   const saved = useChannelDraft(draft);
+  // Offer the Roles whose mention notifies (CORD-04 §8): mentionable ones, or all with Mention everyone.
+  const liveRoles = use$(community.roles$);
+  const mentionAny = use$(() => community.can$(PERM.MENTION_EVERYONE), [community]) ?? false;
+  const offeredRoles = useMemo<OfferedRole[]>(() => (liveRoles ?? [])
+    .filter((r) => !r.deleted && r.name && (mentionAny || (r.rank !== undefined && r.mentionable === true)))
+    .map((r) => ({ id: r.role_id, name: r.name, ...(r.color ? { color: r.color } : {}) })), [liveRoles, mentionAny]);
   const text = saved.value.text;
   const files = saved.value.files ?? [];
   const isPost = Boolean(onClosePost);
   const activeReply = isPost ? undefined : replyTo ?? saved.value.replyTo;
   const missingTitle = isPost && !saved.value.subject?.trim();
+  // The channel's own write dependencies (SDK writeReadiness$), not community-wide sync.
+  // Typing and drafts stay available while it isn't ready; only sending waits.
+  const readiness = useWriteReadiness(community, channelId, "send");
+  const writable = readiness?.ready === true;
+  const waitingText = readiness && !readiness.ready ? writeReasonText(readiness.reason) : "Connecting…";
   const titleRef = useRef<HTMLInputElement>(null);
   const { ready: draftReady, update: updateDraft } = saved;
   useEffect(() => {
@@ -44,9 +59,9 @@ export const ChannelComposer = memo(function ChannelComposer({
   useEffect(() => {
     if (isPost && draftReady) titleRef.current?.focus();
   }, [draftReady, isPost]);
-  function setText(value: string | ((previous: string) => string)) {
+  function setText(value: string | ((previous: string) => string), roles?: string[]) {
     saved.update({ text: typeof value === "function" ? value(text) : value, emojis: favorites,
-      replyTo: activeReply });
+      replyTo: activeReply, ...(roles && { roles: roles.length ? roles : undefined }) });
   }
   function setFiles(value: File[] | ((previous: readonly File[]) => File[])) {
     saved.update({ files: typeof value === "function" ? value(files) : value });
@@ -76,7 +91,7 @@ export const ChannelComposer = memo(function ChannelComposer({
 
   async function send() {
     const value = text.trim();
-    if (sending || !saved.ready || missingTitle) return;
+    if (sending || !saved.ready || missingTitle || !writable) return;
     if (!value && files.length === 0) return;
     setSending(true);
     setUpload(null);
@@ -94,9 +109,9 @@ export const ChannelComposer = memo(function ChannelComposer({
       // A key can be rotated out from under an open composer, so name that case
       // rather than reporting it as a generic failure.
       setSendError(
-        err instanceof MissingChannelKeyError
+        sendErrorText(err) ?? (err instanceof MissingChannelKeyError
           ? "You no longer hold this channel's key, so your message can't be encrypted."
-          : `Couldn't send: ${(err as Error).message}`,
+          : `Couldn't send: ${(err as Error).message}`),
       );
       // The SDK retains a failed draft and edits made while uploading.
     } finally {
@@ -136,6 +151,14 @@ export const ChannelComposer = memo(function ChannelComposer({
     </span>
     </>
   );
+
+  if (writeRefused(readiness)) {
+    return (
+      <div role="status" className="shrink-0 border-t border-base-300 px-4 py-3 text-base-content/70">
+        {writeReasonText(readiness.reason)}
+      </div>
+    );
+  }
 
   return (
     <form
@@ -212,18 +235,21 @@ export const ChannelComposer = memo(function ChannelComposer({
           community={community}
           value={text}
           onChange={setText}
+          roles={offeredRoles}
+          roleIds={saved.value.roles}
           disabled={!saved.ready || (isPost && sending)}
           submitOnEnter={!isPost}
           onSubmit={() => void send()}
           ariaLabel={isPost ? "Body" : "Message"}
-          placeholder={isPost ? undefined : `Message ${channelPrivate ? "🔒" : "#"}${channelName ?? ""}`}
+          placeholder={isPost ? undefined : writable ? `Message ${channelPrivate ? "🔒" : "#"}${channelName ?? ""}` : waitingText}
           className={isPost ? "textarea w-full min-h-48 text-base" : "py-3 max-h-50 overflow-y-auto leading-snug text-base-content"}
           wrapperClassName={isPost ? "w-full" : "flex-1"}
         />
         {isPost && tools}
         {!isPost && <button type="submit"
           className="btn btn-primary btn-sm max-[380px]:btn-square"
-          disabled={sending || missingTitle || (!text.trim() && files.length === 0)}
+          disabled={sending || !writable || missingTitle || (!text.trim() && files.length === 0)}
+          title={writable ? undefined : waitingText}
         >
           {sending ? (
             // The line above the input carries the phase; keep the label steady so
@@ -246,7 +272,8 @@ export const ChannelComposer = memo(function ChannelComposer({
             Cancel
           </button>
           <button type="submit" className="btn btn-primary min-h-11 text-base"
-            disabled={!saved.ready || sending || missingTitle || (!text.trim() && files.length === 0)}>
+            disabled={!saved.ready || sending || !writable || missingTitle || (!text.trim() && files.length === 0)}
+            title={writable ? undefined : waitingText}>
             {sending ? "Publishing…" : "Publish post"}
           </button>
         </div>

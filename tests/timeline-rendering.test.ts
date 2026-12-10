@@ -57,7 +57,7 @@ it("skips parent-only renders and untouched rows; regrouping never remounts a me
   };
   const first = row("first", "alice", 1000);
   const second = row("second", "bob", 1001);
-  let view = foldChannel([first, second], []);
+  let view = foldChannel([first, second]);
   try {
     await render(view.messages);
     const node = host.querySelector('[data-msg-id="second"]');
@@ -65,7 +65,7 @@ it("skips parent-only renders and untouched rows; regrouping never remounts a me
     expect([...renders.values()]).toEqual([1, 1]);
 
     const third = row("third", "bob", 1002);
-    view = foldChannel([first, second, third], [], view);
+    view = foldChannel([first, second, third], view);
     await render(view.messages);
     expect(renders.get("first")).toBe(1);
     expect(renders.get("second")).toBe(1);
@@ -74,14 +74,14 @@ it("skips parent-only renders and untouched rows; regrouping never remounts a me
     // Historical input changes a group's first ID. It must not move existing
     // rows between keyed parent containers (which remounts their media).
     const history = row("history", "bob", 1000.5);
-    view = foldChannel([first, history, second, third], [], view);
+    view = foldChannel([first, history, second, third], view);
     await render(view.messages);
     expect(host.querySelector('[data-msg-id="second"]')).toBe(node);
     expect(renders.get("third")).toBe(1);
 
-    view = foldChannel([first, history, second, third], [{
+    view = foldChannel([{ ...first, reactions: [{
       id: "reaction", kind: 7, pubkey: "me", content: "👍", created_at: 1003, tags: [["e", "first"]],
-    }], view);
+    }] }, history, second, third], view);
     await render(view.messages);
     expect(renders.get("first")).toBe(2);
     expect(renders.get("third")).toBe(1);
@@ -98,7 +98,7 @@ it("mounts a bounded window of a long history and jumps to an unmounted message"
   const root = createRoot(host);
   const ref = createRef<ChannelTimelineHandle>();
   const onAtBottomChange = vi.fn();
-  const messages = foldChannel(Array.from({ length: 10_000 }, (_, i) => row(`m${i}`, "alice", i)), []).messages;
+  const messages = foldChannel(Array.from({ length: 10_000 }, (_, i) => row(`m${i}`, "alice", i))).messages;
   try {
     await act(async () => root.render(createElement(ChannelTimeline, {
       ref, messages, channelName: "chat", ownerPubkey: "owner", myPubkey: "me",
@@ -119,11 +119,15 @@ it("mounts a bounded window of a long history and jumps to an unmounted message"
     expect(host.querySelector('[data-msg-id="m5000"]')).not.toBeNull();
     // Rows mount early enough for useAttachmentSources to start loading media,
     // in both scroll directions, rather than waiting until they enter view.
+    // The scroller is column-reverse: rows sit `bottom` px above its end and
+    // scrollTop runs negative going up.
     const element = scroll as HTMLElement;
-    const mounted = [...host.querySelectorAll<HTMLElement>("[data-index]")];
+    const fromBottom = -element.scrollTop;
+    const mounted = [...host.querySelectorAll<HTMLElement>("[data-index]")]
+      .sort((a, b) => Number(a.dataset.index) - Number(b.dataset.index));
     const visible = mounted.filter((row) => {
-      const top = Number.parseFloat(row.style.top);
-      return top + row.offsetHeight > element.scrollTop && top < element.scrollTop + element.clientHeight;
+      const bottom = Number.parseFloat(row.style.bottom);
+      return bottom + row.offsetHeight > fromBottom && bottom < fromBottom + element.clientHeight;
     });
     expect(Number(visible[0].dataset.index) - Number(mounted[0].dataset.index)).toBeGreaterThanOrEqual(16);
     expect(Number(mounted.at(-1)!.dataset.index) - Number(visible.at(-1)!.dataset.index)).toBeGreaterThanOrEqual(16);
@@ -145,7 +149,7 @@ it("requests older pages near the top and preserves the reading anchor on prepen
   const ref = createRef<ChannelTimelineHandle>();
   const loadOlder = vi.fn();
   const callbacks = { onReply: vi.fn(), onJumpToMessage: vi.fn(), onThread: vi.fn(), onAtBottomChange: vi.fn() };
-  let messages = foldChannel(Array.from({ length: 100 }, (_, i) => row(`m${i + 100}`, "alice", i + 100)), []).messages;
+  let messages = foldChannel(Array.from({ length: 100 }, (_, i) => row(`m${i + 100}`, "alice", i + 100))).messages;
   const render = async (loading = false) => {
     await act(async () => root.render(createElement(ChannelTimeline, {
       ref, messages, channelName: "chat", ownerPubkey: "owner", myPubkey: "me",
@@ -160,15 +164,22 @@ it("requests older pages near the top and preserves the reading anchor on prepen
     await act(async () => { ref.current!.scrollToMessage("m105", "start"); });
     expect(loadOlder).toHaveBeenCalled();
     const scroll = host.querySelector<HTMLElement>('[class*="overflow-anchor"]')!;
-    const position = () => Number.parseFloat(host.querySelector<HTMLElement>('[data-msg-id="m105"]')!.closest<HTMLElement>("[data-index]")!.style.top) - scroll.scrollTop;
+    // Height of m105 above the viewport's bottom edge.
+    const position = () => Number.parseFloat(host.querySelector<HTMLElement>('[data-msg-id="m105"]')!.closest<HTMLElement>("[data-index]")!.style.bottom) + scroll.scrollTop;
     const before = position();
     await render(true);
     loadOlder.mockClear();
-    messages = [...foldChannel(Array.from({ length: 50 }, (_, i) => row(`m${i + 50}`, "alice", i + 50)), []).messages, ...messages];
+    messages = [...foldChannel(Array.from({ length: 50 }, (_, i) => row(`m${i + 50}`, "alice", i + 50))).messages, ...messages];
     await render();
     expect(position()).toBeCloseTo(before);
     expect(host.querySelectorAll("[data-msg-id]").length).toBeLessThan(60);
     expect(loadOlder).not.toHaveBeenCalled();
+
+    // A new message arriving at the bottom must not move what a scrolled-up reader sees.
+    messages = [...messages, ...foldChannel([row("m200", "bob", 200)]).messages];
+    await render();
+    await act(async () => {});
+    expect(position()).toBeCloseTo(before);
   } finally {
     await act(async () => root.unmount());
     host.remove();

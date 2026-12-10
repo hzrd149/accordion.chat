@@ -4,6 +4,7 @@ import type { ConcordCommunity } from "@applesauce/concord";
 import { distinctUntilChanged, map, scan } from "rxjs";
 import { foldChannel, type ChannelProjection } from "../chat/fold";
 import { PagedFeed } from "../chat/paged-feed";
+import { exposeFeed } from "../helpers/feed-debug";
 import { rumorMs } from "@applesauce/concord/helpers";
 
 const EMPTY: ChannelProjection = { messages: [], threads: new Map() };
@@ -27,7 +28,7 @@ export function useChannelFeed(community: ConcordCommunity | undefined, channelI
   const projected = useMemo(() => feed?.state$.pipe(
     scan((previous, state) => ({
       ...state,
-      projection: foldChannel(state.rows, state.rows.flatMap((message) => [...message.reactions ?? []]), previous.projection),
+      projection: foldChannel(state.rows, previous.projection),
     }), { ...feed.state$.value, projection: EMPTY }),
     map(({ projection, ...state }) => ({ ...state, ...projection })),
   ), [feed]);
@@ -35,8 +36,20 @@ export function useChannelFeed(community: ConcordCommunity | undefined, channelI
   useEffect(() => {
     seekVersion.current++;
     feed?.start();
-    return () => feed?.dispose();
-  }, [feed]);
+    const unexpose = channel && feed ? exposeFeed(channel, feed as PagedFeed<unknown>) : undefined;
+    return () => {
+      unexpose?.();
+      feed?.dispose();
+    };
+  }, [feed, channel]);
+  // The channel on screen catches up first (CORD SDK foreground priority); leaving it
+  // restores the community defaults. Only current catchup is prioritized; live and
+  // history follow the defaults.
+  useEffect(() => {
+    if (!channel) return;
+    channel.setSync({ priority: "foreground" });
+    return () => channel.resetSync();
+  }, [channel]);
   const seekMessage = useCallback(async (id: string) => {
     const version = ++seekVersion.current;
     if (!feed || !channel) return false;

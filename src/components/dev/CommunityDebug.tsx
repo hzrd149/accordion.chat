@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { use$ } from "applesauce-react/hooks";
 import type { CommunityState, JoinMaterial, Rumor } from "@applesauce/concord";
-import { verifyOwner } from "@applesauce/concord/helpers";
+import { sameRelaySet, verifyOwner } from "@applesauce/concord/helpers";
 import { ChevronRight, RefreshCw } from "lucide-react";
 import { pool } from "../../nostr";
 import { useConcord } from "../../hooks/use-concord";
@@ -74,7 +74,11 @@ function StatusCard({ cid }: { cid: string }) {
   if (!community) return null;
   const material = community.material;
   const entry = memberships?.entries.find((e) => e.community_id === cid);
-  const relays = [...new Set([...material.relays, ...(metadata?.relays ?? [])])];
+  // Material relays are normalized; published metadata may spell the same relay differently.
+  const relays = [
+    ...material.relays,
+    ...new Set((metadata?.relays ?? []).filter((r) => !material.relays.some((m) => sameRelaySet([m], [r])))),
+  ];
   const copy = () => toClipboard(statusSnapshot(cid, material, status, memberships, relays));
   const phaseBadge = status?.phase === "live" ? "badge-success" : status?.phase === "error" || status?.phase === "removed" ? "badge-error" : "badge-warning";
 

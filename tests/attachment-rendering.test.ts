@@ -21,6 +21,7 @@ vi.mock("applesauce-react/hooks", async () => {
   };
 });
 vi.mock("../src/components/User", () => ({ UserAvatar: () => null, UserName: () => null }));
+vi.mock("../src/hooks/use-role-mentions", () => ({ useRoleMentions: () => [] }));
 vi.mock("yet-another-react-lightbox", () => ({ default: () => null }));
 
 const attachment = (url = "https://example.com/image"): MediaAttachment => ({

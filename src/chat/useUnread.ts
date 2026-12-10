@@ -1,72 +1,25 @@
-// Per-channel unread counts for the sidebar badges.
-//
-// Counts the SDK's bounded, authority-aware message window without constructing
-// chat presentation rows or opening additional reaction/effect queries.
+// Channel unread state, read from Concord's local read state: sidebar badges,
+// read-through marking of the open channel, and the "new messages" divider.
 
 import { useEffect, useMemo, useState } from "react";
-import type { ConcordCommunity } from "@applesauce/concord";
-import { ensureBaseline, getLastRead, getReadState, markRead } from "../services/read-state";
-import { useReadState } from "../hooks/use-read-state";
+import { use$ } from "applesauce-react/hooks";
+import { take } from "rxjs";
+import type { ChannelUnread, CommunityUnread, ConcordCommunity, UnreadCount } from "@applesauce/concord";
 import type { ChatMessage } from "./fold";
-import { mentions } from "./mentions";
-import { useBadgeEntries, type BadgeMessage } from "./badge-messages";
 
-/** Unread summary for one channel. */
-export interface ChannelUnread {
-  /** Unread messages from other authors. */
-  count: number;
-  /** Whether any unread message mentions the current user. */
-  mention: boolean;
+/** The community's per-channel badges and totals, or undefined before the first local read. */
+export function useCommunityUnread(community: ConcordCommunity | undefined): CommunityUnread | undefined {
+  return use$(community?.unread$);
 }
 
-export type UnreadMap = Record<string, ChannelUnread>;
-
-const EMPTY: UnreadMap = {};
-export function summarize(rumors: (BadgeMessage & { deleted?: boolean; edited?: string })[], lastRead: number, pubkey: string): ChannelUnread {
-  let count = 0;
-  let mention = false;
-  for (const r of rumors) {
-    // Never unread from yourself.
-    if (r.deleted || r.author === pubkey) continue;
-    if (r.ms <= lastRead) continue;
-    count++;
-    if (!mention) mention = mentions(r.edited ?? r.content, pubkey);
-  }
-  return { count, mention };
+/** A badge label: the SDK caps counts, shown as 99+. */
+export function unreadLabel(count: UnreadCount): string {
+  return count.capped || count.count > 99 ? "99+" : String(count.count);
 }
 
-/**
- * Unread counts for every channel in a community, keyed by channel id.
- *
- * `channelIds` should already exclude deleted or inaccessible channels.
- */
-export function useUnreadCounts(
-  community: ConcordCommunity | undefined,
-  cid: string | undefined,
-  channelIds: string[],
-  pubkey: string,
-): UnreadMap {
-  const readState = useReadState(pubkey);
-
-  // Stamp the baseline before counting: without it every channel in a
-  // just-joined community would fall back to a 0 cursor and report its entire
-  // history as unread.
-  useEffect(() => {
-    if (cid && pubkey) ensureBaseline(pubkey, cid);
-  }, [cid, pubkey]);
-
-  const entries = useBadgeEntries(community, channelIds, !!cid && !!pubkey);
-
-  // Counting is separate from the subscription so a read-state change (marking a
-  // channel read) recomputes without resubscribing every store.
-  return useMemo(() => {
-    if (!cid || !pubkey || entries.length === 0) return EMPTY;
-    const out: UnreadMap = {};
-    for (const [id, rumors] of entries) {
-      out[id] = summarize(rumors, getLastRead(readState, cid, id), pubkey);
-    }
-    return out;
-  }, [entries, readState, cid, pubkey]);
+/** Whether a channel summary still holds anything to acknowledge. */
+function hasUnread(summary: ChannelUnread): boolean {
+  return summary.messages.count > 0 || summary.mentions.count > 0 || summary.threadReplies.count > 0;
 }
 
 /** Whether the window currently has focus. */
@@ -84,90 +37,65 @@ function useWindowFocused(): boolean {
   return focused;
 }
 
+/** Boundaries already handed to markRead, so a re-render never writes twice. */
+const marked = new WeakSet<object>();
+
 /**
- * Advance the open channel's cursor to its newest message while the user is
- * actually looking at it: the channel is mounted, the window has focus, and the
- * newest message is on screen. A backgrounded tab keeps accumulating unread
- * rather than silently swallowing it, and messages arriving while you are
- * scrolled up into history stay unread until you come back down to them.
- *
- * `markRead` is a no-op when the cursor is already at or past `newestMs`, so the
- * common re-render costs a compare and writes nothing.
+ * Read-through: while the open channel is focused and its newest message is on
+ * screen, acknowledge everything its unread summary covers. A backgrounded tab
+ * or a reader scrolled up into history leaves new arrivals unread.
  */
-export function useMarkRead(
-  pubkey: string,
-  cid: string | undefined,
-  channelId: string,
-  newestMs: number,
-  atBottom: boolean,
-) {
+export function useMarkRead(community: ConcordCommunity | undefined, channelId: string, active: boolean) {
   const focused = useWindowFocused();
+  const summary = use$(() => community?.getChannel(channelId)?.unread$, [community, channelId]);
   useEffect(() => {
-    if (!pubkey || !cid || !newestMs || !focused || !atBottom) return;
-    markRead(pubkey, cid, channelId, newestMs);
-  }, [pubkey, cid, channelId, newestMs, focused, atBottom]);
+    if (!active || !focused || !summary || !hasUnread(summary) || marked.has(summary.readBoundary)) return;
+    const channel = community?.getChannel(channelId);
+    if (!channel) return;
+    marked.add(summary.readBoundary);
+    channel.markRead(summary.readBoundary).catch((error: unknown) => {
+      marked.delete(summary.readBoundary);
+      console.warn("Could not mark channel read", error);
+    });
+  }, [community, channelId, active, focused, summary]);
+}
+
+interface Frozen {
+  key: string;
+  ids?: ReadonlySet<string>;
 }
 
 /**
- * The id of the message to draw the "new messages" divider above, or undefined.
- *
- * Two values are frozen when you enter a channel, and both matter:
- *
- * `lastRead` is captured during render, before `useMarkRead`'s effect can
- * advance it — reading it reactively would erase the divider the instant the
- * channel is marked read, which is the whole thing we are trying to draw.
- *
- * `openedAt` bounds the divider to messages that were *already* unread when you
- * arrived. Without it, a message arriving while you sit in the channel is newer
- * than the frozen cursor and would spawn a fresh "new messages" line above
- * itself every time someone speaks. Bounding on arrival time also means the
- * divider converges correctly as history hydrates async (IndexedDB first, then
- * relays) rather than being settled from whatever the first emission happened to
- * contain.
+ * The message to draw the "new messages" divider above, and whether the unread
+ * set it uses has been captured. The set is frozen at entry: marking the
+ * channel read must not erase the divider, and messages arriving during the
+ * visit never get one. Callers hold `useMarkRead` until `captured`.
  */
 export function useNewMessagesDivider(
-  pubkey: string,
-  cid: string | undefined,
+  community: ConcordCommunity | undefined,
   channelId: string,
   messages: ChatMessage[],
-): string | undefined {
-  const key = `${pubkey}:${cid ?? ""}:${channelId}`;
+): { dividerId?: string; captured: boolean } {
+  const key = `${community?.communityId ?? ""}:${channelId}`;
+  const [frozen, setFrozen] = useState<Frozen>({ key });
+  if (frozen.key !== key) setFrozen({ key });
 
-  // Captured during render via the render-phase reset the codebase uses
-  // elsewhere (the documented alternative to a setState-in-effect) — it has to
-  // land before this component's effects run, since useMarkRead's effect is one
-  // of them. Keyed on the channel, so a re-render never re-reads the cursor;
-  // only actually entering a different channel does.
-  const [frozen, setFrozen] = useState(() => snapshot(key, pubkey, cid, channelId));
-  if (frozen.key !== key) setFrozen(snapshot(key, pubkey, cid, channelId));
+  const captured = frozen.key === key && frozen.ids !== undefined;
+  useEffect(() => {
+    const channel = community?.getChannel(channelId);
+    if (!channel) return;
+    const sub = channel.unreadMessages$().pipe(take(1)).subscribe((rows) => {
+      setFrozen((current) => current.key === key && !current.ids
+        ? { key, ids: new Set(rows.map((row) => row.rumor.id)) }
+        : current);
+    });
+    return () => sub.unsubscribe();
+  }, [community, channelId, key]);
 
-  const { lastRead, openedAt } = frozen;
-  return useMemo(() => {
-    // A never-read channel has no divider: flagging the entire history of a
-    // channel you just opened for the first time is noise, not signal.
-    if (!lastRead) return undefined;
-    return messages.find((m) => !m.deleted && m.ms > lastRead && m.ms < openedAt && m.author !== pubkey)?.id;
-  }, [messages, lastRead, openedAt, pubkey]);
-}
-
-/**
- * The pair of values frozen for the duration of a channel visit. Both are read
- * once, at entry: the caller's key guard is what keeps them stable, so a
- * re-render can neither re-read the cursor nor advance `openedAt`.
- */
-const snapshot = (key: string, pubkey: string, cid: string | undefined, channelId: string) => ({
-  key,
-  lastRead: cid ? getLastRead(getReadState(pubkey), cid, channelId) : 0,
-  openedAt: Date.now(),
-});
-
-/** Aggregate a community's per-channel unread into one rail-level summary. */
-export function rollup(unread: UnreadMap): ChannelUnread {
-  let count = 0;
-  let mention = false;
-  for (const u of Object.values(unread)) {
-    count += u.count;
-    mention ||= u.mention;
-  }
-  return { count, mention };
+  const ids = captured ? frozen.ids : undefined;
+  const dividerId = useMemo(
+    () => ids?.size ? messages.find((m) => !m.deleted && ids.has(m.id))?.id : undefined,
+    [messages, ids],
+  );
+  return { dividerId, captured };
 }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { markdownPreview } from "../helpers/markdown";
 import { MessageSquare, Search } from "lucide-react";
 import { displaySubject, getSubject } from "@applesauce/concord/helpers";
 import type { ChatMessage } from "../chat/fold";
@@ -64,8 +65,8 @@ export function ForumPosts({
   if (sort === "replies") visible.sort((a, b) => b.message.threadReplyCount - a.message.threadReplyCount);
 
   return (
-    <section aria-label="Forum posts" className={hidden ? "hidden" : "flex min-h-0 flex-1 flex-col px-4 max-sm:px-2"}>
-      <div className="flex flex-wrap items-center gap-2 py-3">
+    <section aria-label="Forum posts" className={hidden ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+      <div className="flex flex-wrap items-center gap-2 border-b border-base-300 px-4 py-3 max-sm:px-2">
         <label className="input min-w-40 flex-1 text-base">
           <Search size={16} aria-hidden="true" />
           <input type="search" aria-label="Search posts" placeholder="Search posts" value={query}
@@ -83,21 +84,21 @@ export function ForumPosts({
           <option value="replies">Most replies</option>
         </select>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-3">
+      <div className="min-h-0 flex-1 overflow-y-auto">
         {visible.length === 0 ? (
           <p role="status" className="py-8 text-center text-base text-base-content/60">
             {loading ? "Loading posts…" : posts.length ? "No loaded posts match your filters." : "No posts loaded yet."}
           </p>
         ) : (
-          <ul className="divide-y divide-base-300 border-y border-base-300">
+          <ul className="divide-y divide-base-300 border-b border-base-300">
             {visible.map(({ message, title }) => (
-              <li key={message.id} className="py-2">
+              <li key={message.id}>
                 <button type="button"
-                  className="flex w-full flex-wrap items-start gap-x-4 gap-y-2 px-2 py-1 text-left hover:bg-base-200 focus-visible:outline focus-visible:outline-primary"
+                  className="flex w-full flex-wrap items-start gap-x-4 gap-y-2 px-4 py-3 max-sm:px-2 text-left hover:bg-base-200 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-primary"
                   onClick={() => onOpenThread(message.id)}>
                   <span className="min-w-40 flex-1">
                     <span className="block break-words text-base font-semibold">{title}</span>
-                    <span className="line-clamp-1 break-words text-base text-base-content/70">{message.edited ?? message.content}</span>
+                    <span className="line-clamp-1 break-words text-base text-base-content/70">{markdownPreview(message.edited ?? message.content)}</span>
                     <span className="mt-1 flex flex-wrap items-center gap-x-2 text-base text-base-content/60">
                       <UserName pubkey={message.author} community={community} />
                       <time dateTime={new Date(message.ms).toISOString()}>{formatTime(message.ms)}</time>
@@ -108,7 +109,9 @@ export function ForumPosts({
                     {message.threadReplyCount} {message.threadReplyCount === 1 ? "reply" : "replies"}
                   </span>
                 </button>
-                <ForumReactions message={message} community={community} channelId={channelId} canWrite={canWrite} favorites={favorites} />
+                <div className="px-4 pb-2 max-sm:px-2">
+                  <ForumReactions message={message} community={community} channelId={channelId} canWrite={canWrite} favorites={favorites} />
+                </div>
               </li>
             ))}
           </ul>

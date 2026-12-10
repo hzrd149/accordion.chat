@@ -12,14 +12,16 @@ const message = (id: string): ConcordChannelMessage => ({
   content: id,
 });
 
-it("starts after channel discovery, folds SDK reactions, and tears down on channel removal", async () => {
+it("starts after channel discovery, foregrounds its sync, folds SDK reactions, and tears down on channel removal", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const channels$ = new BehaviorSubject<ConcordChannel[]>([]);
   const page$ = new BehaviorSubject<MessagePage<ConcordChannelMessage>>({
     rows: [message("5")], complete: true,
   });
   const read = vi.fn(() => page$.asObservable());
-  const channel = { id: "channel", messageWindow$: read } as unknown as ConcordChannel;
+  const setSync = vi.fn();
+  const resetSync = vi.fn();
+  const channel = { id: "channel", messageWindow$: read, setSync, resetSync } as unknown as ConcordChannel;
   const community = { channels$ } as unknown as ConcordCommunity;
   const host = document.createElement("div");
   const root = createRoot(host);
@@ -34,6 +36,7 @@ it("starts after channel discovery, folds SDK reactions, and tears down on chann
     expect(read).not.toHaveBeenCalled();
     await act(async () => channels$.next([channel]));
     expect(read).toHaveBeenCalledWith({ limit: 50, before: undefined });
+    expect(setSync).toHaveBeenCalledWith({ priority: "foreground" });
     expect(host.textContent).toBe("5:0");
     await act(async () => page$.next({
       rows: [{
@@ -46,6 +49,7 @@ it("starts after channel discovery, folds SDK reactions, and tears down on chann
     await act(async () => channels$.next([]));
     expect(host.textContent).toBe("loading");
     expect(page$.observed).toBe(false);
+    expect(resetSync).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     expect(channels$.observed).toBe(false);

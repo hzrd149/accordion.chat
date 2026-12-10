@@ -41,10 +41,7 @@ export function useChannelDraft(draft: ConcordChannelDraft) {
     for (const next of buffered.current.splice(0)) persist(next);
   }
 
-  async function send(
-    options?: ConcordSendMessageOptions,
-    publish?: (snapshot: Readonly<Drafts.ConcordMessageDraft>) => Promise<void>,
-  ) {
+  async function send(options?: ConcordSendMessageOptions) {
     const sent = current.current;
     preparing.current = true;
     try {
@@ -52,10 +49,9 @@ export function useChannelDraft(draft: ConcordChannelDraft) {
       // Queue the SDK's send snapshot before persisting typing that happened
       // during the initial IndexedDB write. Otherwise send() captures the newer
       // text and clears it, even though this UI intended to send the old text.
-      const publication = publish ? publish(sent) : draft.send(options);
+      const publication = draft.send(options);
       flushEdits();
       await publication;
-      if (publish && current.current === sent) await draft.clear();
     } finally {
       flushEdits();
     }

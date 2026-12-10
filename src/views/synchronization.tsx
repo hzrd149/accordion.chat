@@ -1,7 +1,7 @@
-import type { ConcordCommunity, ConcordCommunityStatus, ConcordPlaneSyncCoverage, ConcordPrivateChannelStatus } from "@applesauce/concord";
+import type { ConcordChannel, ConcordChannelSyncStatus, ConcordCommunity, ConcordCommunityStatus, ConcordPlaneSyncCoverage, ConcordPrivateChannelStatus } from "@applesauce/concord";
 import { normalizeURL } from "applesauce-core/helpers/url";
 import { use$ } from "applesauce-react/hooks";
-import { Activity, CircleCheck, CircleMinus, Database, Gauge, History, Inbox, Loader2, Lock, Radio } from "lucide-react";
+import { Activity, CircleCheck, CircleMinus, Database, Gauge, Hash, History, Inbox, Loader2, Lock, Radio } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { asyncScheduler, debounce, distinctUntilChanged, map, of, throttleTime, timer } from "rxjs";
@@ -207,6 +207,60 @@ function PrivateChannels({ channels, statuses }: {
   );
 }
 
+// Finite reads describe this client's local acquisition only: "Read finished" is never
+// "fully synchronized" (the SDK makes no network-completeness claim).
+const READ_LABELS: Record<ConcordChannelSyncStatus["current"], string> = {
+  disabled: "Off", idle: "Idle", queued: "Queued", running: "Reading", settled: "Read finished", incomplete: "Incomplete",
+};
+const LIVE_LABELS: Record<ConcordChannelSyncStatus["live"], string> = {
+  disabled: "Off", selected: "Selected", opened: "Subscription open", stopped: "Stopped",
+};
+
+function Lane({ label, value, warn }: { label: string; value: string; warn: boolean }) {
+  return (
+    <span className="whitespace-nowrap">
+      <span className="text-base-content/70">{label}: </span>
+      {warn ? <span className="badge badge-soft badge-warning badge-sm">{value}</span> : value}
+      {(value === "Reading") && <Loader2 size={12} className="inline ml-1 motion-safe:animate-spin" aria-hidden="true" />}
+    </span>
+  );
+}
+
+/** One channel's effective sync policy and acquisition activity. Observing only: never calls setSync. */
+function ChannelSyncRow({ channel, name }: { channel: ConcordChannel; name: string }) {
+  const status = use$(channel.syncStatus$);
+  return (
+    <li className="px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 wrap-anywhere">#{name}</span>
+        {status?.policy.priority === "foreground"
+          ? <span className="badge badge-soft badge-info badge-sm" title="Current catch-up runs ahead of background channels">Foreground</span>
+          : status && <span className="text-sm text-base-content/70">Background</span>}
+      </div>
+      {status ? (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm mt-0.5">
+          <Lane label="Current" value={READ_LABELS[status.current]} warn={status.current === "incomplete"} />
+          <Lane label="Live" value={LIVE_LABELS[status.live]} warn={status.live === "stopped"} />
+          <Lane label="History" value={READ_LABELS[status.history]} warn={status.history === "incomplete"} />
+          {status.gaps && <span className="badge badge-soft badge-warning badge-sm" title="Catch-up is off, or a read or gap could not be reconciled">May have gaps</span>}
+        </div>
+      ) : <p className="text-sm text-base-content/70">No status yet.</p>}
+    </li>
+  );
+}
+
+export function ChannelSync({ community, names }: { community: ConcordCommunity; names: ReadonlyMap<string, string> }) {
+  const channels = use$(community.channels$);
+  if (!channels?.length) return <p className="px-4 py-3 text-base-content/70">No readable channels.</p>;
+  return (
+    <section className="min-w-0">
+      <ul className="divide-y divide-base-300">
+        {channels.map((channel) => <ChannelSyncRow key={channel.id} channel={channel} name={names.get(channel.id) ?? "unknown"} />)}
+      </ul>
+    </section>
+  );
+}
+
 function privateChannelsOf(community: ConcordCommunity, views: ReturnType<typeof useChannelViews>) {
   const channels = new Map<string, PrivateChannel>(
     community.material.channels.map(({ id, name }) => [id, { name, accessible: true }]),
@@ -281,6 +335,7 @@ function CommunityPage({ id }: { id: string }) {
       {status?.error && <p role="alert" className="border-b border-base-300 bg-error/10 px-4 py-2 text-error wrap-anywhere">{status.error}</p>}
       <Tabs key={id} tabs={[
         { id: "current", label: <><Database size={16} /> Current</>, render: () => <ConcordDataCoverage community={community} lane="current" historyEnabled={historyEnabled} labels={labels} /> },
+        { id: "channels", label: <><Hash size={16} /> Channels</>, render: () => <ChannelSync community={community} names={channelNames} /> },
         { id: "history", label: <><History size={16} /> History</>, render: () => <ConcordDataCoverage community={community} lane="history" historyEnabled={historyEnabled} labels={labels} /> },
         ...privateChannels.size ? [{ id: "private", label: <><Lock size={16} /> Private channels</>, render: () => <PrivateChannels channels={privateChannels} statuses={privateStatus} /> }] : [],
         { id: "relays", label: <><Radio size={16} /> Relays</>, render: () => <SettledRelays urls$={community.relays$} coverage$={community.syncCoverage$} /> },

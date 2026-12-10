@@ -1,17 +1,19 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router";
-import { AtSign, Hash, Inbox, Lock, LogOut, Menu, MessageSquare, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
+import { AtSign, Hash, Inbox, Loader2, Lock, LogOut, Maximize2, Menu, MessageSquare, MessagesSquare, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { logoutAccount, logouts$ } from "../services/logout";
 import { ConcordBoundary } from "../components/ConcordBoundary";
 import { CallProvider } from "../components/voice/CallProvider";
 import { useCall } from "../components/voice/call-context";
 import { useConcord } from "../hooks/use-concord";
+import { useChannelSyncing } from "../hooks/use-channel-syncing";
 import { useCommunity } from "../hooks/use-community";
 import { useCommunityUserNames } from "../hooks/use-user-search";
 import { useInvites } from "../hooks/use-invites";
-import { useUnreadCounts, type ChannelUnread } from "../chat/useUnread";
-import { useMentionCount, useMentions } from "../chat/useMentions";
+import { unreadLabel, useCommunityUnread } from "../chat/useUnread";
+import type { ChannelUnread } from "@applesauce/concord";
+import { useMentions } from "../chat/useMentions";
 import { Login } from "./Login";
 import { CreateChannelModal, CreateCommunityModal, JoinModal, Modal } from "../components/modals";
 import { InviteModal } from "../components/invite-links";
@@ -35,7 +37,9 @@ import { useDecryptedImage } from "../hooks/useDecryptedImage";
 import { MessageContent } from "../components/MessageContent";
 import { type Emoji } from "../helpers/emoji";
 import { useFavoriteEmojis } from "../hooks/use-favorite-emojis";
-import { getMentionsLastRead, markMentionsRead } from "../services/read-state";
+import { ensureBaseline, getThreadLastRead } from "../services/read-state";
+import { threadHasNew, useParticipatedThreads } from "../chat/threads";
+import { ThreadsView } from "./ThreadsView";
 import { useReadState } from "../hooks/use-read-state";
 import type { ChannelMetadata, ChannelView as ChannelViewMetadata, Role } from "@applesauce/concord";
 import type { ChannelGroup } from "@applesauce/concord/helpers";
@@ -88,6 +92,7 @@ export function App() {
             <Route path="/c/:cid/settings/:page" element={<Shell />} />
             <Route path="/c/:cid/settings/:page/:sub" element={<Shell />} />
             <Route path="/c/:cid/mentions" element={<Shell />} />
+            <Route path="/c/:cid/threads" element={<Shell />} />
             <Route path="/c/:cid/:channelId" element={<Shell />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
@@ -122,6 +127,9 @@ function Shell() {
   const communityIds =
     use$(() => client.communities$.pipe(map((states) => states.map((state) => state.material.community_id)), distinctUntilChanged(sameStrings)), [client]) ??
     NO_COMMUNITY_IDS;
+  // Saved memberships are usable before relay-list reconciliation; until then an
+  // empty list does not mean the user has no communities.
+  const restored = use$(client.restored$) ?? false;
   const navigate = useNavigate();
   const { cid: cidParam, channelId: channelParam } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -158,6 +166,7 @@ function Shell() {
   const communitySettingsSub = adminSubMatch?.params.sub;
   const mentionsMatch = useMatch("/c/:cid/mentions");
   const onMentions = Boolean(mentionsMatch);
+  const onThreads = Boolean(useMatch("/c/:cid/threads"));
   const devMode = useDevMode();
   const devMatch = useMatch("/dev/:page");
   const devRootMatch = useMatch("/dev");
@@ -207,6 +216,15 @@ function Shell() {
     setThreadRootId(id);
     setPanelMode("threads");
   }, [setThreadRootId, setPanelMode]);
+  // `?thread=<root id>` opens a chat thread in the side panel (the Threads view links
+  // here); the parameter is consumed so closing the panel doesn't reopen it.
+  const threadParam = searchParams.get("thread");
+  useEffect(() => {
+    if (!threadParam) return;
+    openThread(threadParam);
+    setParam("thread", null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadParam, openThread]);
 
   // Reset the active thread when the channel (or community) changes — a root
   // id from the old channel won't resolve in the new one. Keep the panel itself
@@ -229,9 +247,11 @@ function Shell() {
   // because the current fold has not surfaced them yet.
   const activeCommunity = useCommunity(selectedCid ?? undefined);
   const activeChannels = use$(activeCommunity?.channelViews$) ?? NO_CHANNELS;
-  const viewingForumPost = Boolean(searchParams.get("post")) && channelViewMode(
+  // A forum post or an expanded chat thread fills the main area, so the drawer hides.
+  const selectedIsForum = channelViewMode(
     activeChannels.find((channel) => channel.channel_id === selectedChannel),
   ) === "forum";
+  const viewingForumPost = selectedIsForum ? Boolean(searchParams.get("post")) : Boolean(searchParams.get("expand"));
   const activeCid = activeCommunity?.material.community_id;
   // Return to the channel last opened in this community while it is still
   // accessible; otherwise fall back to the first accessible channel.
@@ -392,6 +412,7 @@ function Shell() {
               cid={activeCommunity.material.community_id}
               selectedChannel={selectedChannel}
               mentionsActive={onMentions}
+              threadsActive={onThreads}
               onSelectChannel={(id) => {
                 navigate(`/c/${activeCommunity.material.community_id}/${id}`);
                 setNavOpen(false);
@@ -400,12 +421,27 @@ function Shell() {
                 navigate(`/c/${activeCommunity.material.community_id}/mentions`);
                 setNavOpen(false);
               }}
+              onSelectThreads={() => {
+                navigate(`/c/${activeCommunity.material.community_id}/threads`);
+                setNavOpen(false);
+              }}
               onNewChannel={() => setModal("channel")}
               onInvite={() => setModal("invite")}
               onSettings={() => navigate(`/c/${activeCommunity.material.community_id}/settings`)}
             />
           </div>
-          {onMentions ? (
+          {onThreads ? (
+            <ThreadsView
+              cid={activeCommunity.material.community_id}
+              mobileNav={<MobileNavButton onClick={() => setNavOpen(true)} />}
+              onOpenThread={(thread) => {
+                const base = `/c/${activeCommunity.material.community_id}/${thread.channelId}`;
+                // Opened from the Threads view, a chat thread gets the full page too.
+                navigate(thread.post ? `${base}?post=${thread.rootId}` : `${base}?expand=${thread.rootId}`);
+                setNavOpen(false);
+              }}
+            />
+          ) : onMentions ? (
             <MentionsView
               cid={activeCommunity.material.community_id}
               mobileNav={<MobileNavButton onClick={() => setNavOpen(true)} />}
@@ -448,6 +484,11 @@ function Shell() {
               favorites={favorites}
               onOpenThread={openThread}
               onCloseThread={() => setThreadRootId(null)}
+              onExpandThread={(id) => {
+                setThreadRootId(null);
+                setPanelMode(null);
+                navigate({ search: `?expand=${id}` }, { state: { fromForumFeed: true } });
+              }}
               onClose={() => setPanelMode(null)}
             />
           )}
@@ -458,6 +499,11 @@ function Shell() {
           <div className="h-12 safe-topbar flex items-center px-4 border-b border-base-300 shadow-sm shrink-0 md:hidden">
             <MobileNavButton onClick={() => setNavOpen(true)} />
           </div>
+          {!restored ? (
+            <div className="flex-1 flex items-center justify-center">
+              <span className="loading loading-spinner text-base-content/40" aria-label="Loading communities" />
+            </div>
+          ) : (
           <div className="flex-1 flex flex-col items-center justify-center text-base-content/60 gap-2 text-center p-10">
             <div className="text-5xl leading-none" aria-hidden="true">🪗</div>
             <h2 className="text-2xl font-bold text-base-content m-0">Welcome to Accordion</h2>
@@ -471,6 +517,7 @@ function Shell() {
               </button>
             </div>
           </div>
+          )}
         </div>
       )}
 
@@ -572,10 +619,12 @@ function ChannelRow({
   const call = useCall();
   const community = useCommunity(cid);
   const { fold, roster } = useChannelRoster(cid, channel.channel_id);
+  const syncing = useChannelSyncing(community, channel.channel_id);
   const inThisCall = call.active?.channelId === channel.channel_id && call.active?.cid === cid;
   const inCall = fold.present.length > 0;
-  const count = unread?.count ?? 0;
+  const count = unread?.messages.count ?? 0;
   const has = count > 0;
+  const mention = (unread?.mentions.count ?? 0) > 0;
   return (
     <div className="mb-px">
       <button
@@ -589,8 +638,11 @@ function ChannelRow({
         }`}
         onClick={onSelect}
       >
-        <span className="inline-flex items-center text-base-content/60">
-          {channel.private ? <Lock size={16} /> : <Hash size={16} />}
+        {/* While its messages are being read, the channel's icon becomes a spinner. */}
+        <span className="inline-flex items-center text-base-content/60" title={syncing ? "Syncing" : undefined}>
+          {syncing
+            ? <Loader2 size={16} className="motion-safe:animate-spin" aria-label="Syncing" />
+            : channel.private ? <Lock size={16} /> : <Hash size={16} />}
         </span>
         <span className="truncate">{channel.name}</span>
         {inThisCall && <span className="w-2 h-2 rounded-full bg-success ml-auto shrink-0" title="You're in this call" />}
@@ -608,13 +660,13 @@ function ChannelRow({
         {has && (
           <span
             data-unread-badge
-            data-mention={unread?.mention ? "true" : "false"}
+            data-mention={mention ? "true" : "false"}
             className={`shrink-0 min-w-5 h-5 px-1 rounded-full text-[11px] font-bold flex items-center justify-center pointer-events-none ${
               inThisCall || inCall ? "ml-1.5" : "ml-auto"
-            } ${unread?.mention ? "bg-error text-error-content" : "bg-base-content/20 text-base-content"}`}
-            title={`${count} unread message${count === 1 ? "" : "s"}${unread?.mention ? ", mentions you" : ""}`}
+            } ${mention ? "bg-error text-error-content" : "bg-base-content/20 text-base-content"}`}
+            title={`${unreadLabel(unread!.messages)} unread message${count === 1 ? "" : "s"}${mention ? ", mentions you" : ""}`}
           >
-            {count > 99 ? "99+" : count}
+            {unreadLabel(unread!.messages)}
           </span>
         )}
       </button>
@@ -642,8 +694,10 @@ function Sidebar({
   cid,
   selectedChannel,
   mentionsActive,
+  threadsActive,
   onSelectChannel,
   onSelectMentions,
+  onSelectThreads,
   onNewChannel,
   onInvite,
   onSettings,
@@ -651,8 +705,10 @@ function Sidebar({
   cid: string;
   selectedChannel: string | null;
   mentionsActive: boolean;
+  threadsActive: boolean;
   onSelectChannel: (id: string) => void;
   onSelectMentions: () => void;
+  onSelectThreads: () => void;
   onNewChannel: () => void;
   onInvite: () => void;
   onSettings: () => void;
@@ -675,16 +731,15 @@ function Sidebar({
 
   // Only accessible channels appear in navigation and contribute to badges.
   const channelIds = useMemo(() => channelGroups.flatMap((g) => g.channels.map((c) => c.channel_id)), [channelGroups]);
-  const unread = useUnreadCounts(
-    community,
-    cid,
-    channelIds,
-    pubkey,
-  );
-
-  // Mentions badge uses the same accessible channels as navigation.
-  const mentionsLastRead = getMentionsLastRead(readState, cid);
-  const mentionUnread = useMentionCount(community, cid, channelIds, pubkey, mentionsLastRead);
+  const unread = useCommunityUnread(community);
+  const mentionUnread = unread?.mentions.count ?? 0;
+  // Thread cursors fall back to the community baseline, so pre-join replies read as read.
+  useEffect(() => {
+    if (cid && pubkey) ensureBaseline(pubkey, cid);
+  }, [cid, pubkey]);
+  // Threads you're part of with replies you haven't seen: a dot, never a mention count.
+  const threads = useParticipatedThreads(community, channelIds, pubkey);
+  const threadsNew = threads.some((t) => threadHasNew(t, pubkey, getThreadLastRead(readState, cid, t.rootId)));
 
   const identity = (
     <>
@@ -742,11 +797,26 @@ function Sidebar({
           {mentionUnread > 0 && (
             <span
               className="ml-auto shrink-0 min-w-5 h-5 px-1 rounded-full text-[11px] font-bold flex items-center justify-center pointer-events-none bg-error text-error-content"
-              title={`${mentionUnread} unread mention${mentionUnread === 1 ? "" : "s"}`}
+              title={`${unreadLabel(unread!.mentions)} unread mention${mentionUnread === 1 ? "" : "s"}`}
             >
-              {mentionUnread > 99 ? "99+" : mentionUnread}
+              {unreadLabel(unread!.mentions)}
             </span>
           )}
+        </button>
+        <button
+          data-threads-row
+          className={`flex items-center gap-1.5 px-2 py-1.5 rounded w-full text-left mb-1 ${
+            threadsActive
+              ? "bg-base-300 text-base-content font-medium"
+              : threadsNew
+                ? "text-base-content font-semibold hover:bg-base-300"
+                : "text-base-content/60 font-medium hover:bg-base-300 hover:text-base-content"
+          }`}
+          onClick={onSelectThreads}
+        >
+          <span className="inline-flex items-center text-base-content/60"><MessagesSquare size={16} /></span>
+          <span>Threads</span>
+          {threadsNew && <span className="ml-auto mr-1.5 size-2 rounded-full bg-primary" title="New replies in your threads" />}
         </button>
         <div className="flex justify-between items-center text-[11px] uppercase text-base-content/60 font-semibold pt-4 px-2 pb-1">
           <span>Channels</span>
@@ -769,7 +839,7 @@ function Sidebar({
                 cid={cid}
                 channel={ch}
                 selected={ch.channel_id === selectedChannel}
-                unread={unread[ch.channel_id]}
+                unread={unread?.channels.get(ch.channel_id)}
                 onSelect={() => onSelectChannel(ch.channel_id)}
               />
             ))}
@@ -826,7 +896,6 @@ function MentionsView({
   const pubkey = account?.pubkey ?? "";
   const metadata = use$(community?.metadata$);
   const channels = use$(community?.channelViews$) ?? NO_CHANNELS;
-  const readState = useReadState(pubkey);
 
   // React to local key access changes as well as channel metadata changes.
   const readableChannelIds = useMemo(
@@ -838,20 +907,9 @@ function MentionsView({
   );
   const mentions = useMentions(community, cid, readableChannelIds, pubkey);
 
-  // Freeze the cursor at entry so the "New" divider stays put while reading,
-  // then advance it to the newest mention once the view is mounted + focused.
-  const [frozenCursor, setFrozenCursor] = useState(() => getMentionsLastRead(readState, cid));
-  const [frozenKey, setFrozenKey] = useState(cid);
-  if (frozenKey !== cid) {
-    setFrozenKey(cid);
-    setFrozenCursor(getMentionsLastRead(readState, cid));
-  }
-
-  const newestMs = mentions.length ? mentions[0].ms : 0;
-  useEffect(() => {
-    if (!pubkey || !cid || !newestMs) return;
-    markMentionsRead(pubkey, cid, newestMs);
-  }, [pubkey, cid, newestMs]);
+  // Unread mentions stay unread here; reading their channel acknowledges them.
+  const unreadMentions = use$(() => community?.unreadMentions$(), [community]);
+  const unreadIds = useMemo(() => new Set(unreadMentions?.map((m) => m.rumor.id)), [unreadMentions]);
 
   const channelName = useCallback(
     (channelId: string) => channels.find((c) => c.channel_id === channelId)?.name ?? "unknown",
@@ -876,17 +934,10 @@ function MentionsView({
           </div>
         ) : (
           <div className="max-w-[min(860px,calc(100%-24px))] mx-auto py-4">
-            {mentions.map((m, i) => {
-              const isNew = m.ms > frozenCursor;
-              const nextIsRead = mentions[i + 1]?.ms <= frozenCursor;
+            {mentions.map((m) => {
+              const isNew = unreadIds.has(m.id);
               return (
                 <Fragment key={m.id}>
-                  {isNew && nextIsRead && (
-                    <div className="flex items-center gap-2 px-4 py-1 select-none" data-new-divider>
-                      <div className="flex-1 h-px bg-error" />
-                      <span className="text-error text-[10px] font-bold uppercase tracking-wide">New</span>
-                    </div>
-                  )}
                   <button
                     className="group flex gap-3.5 px-4 py-2 w-full text-left hover:bg-base-200 rounded-lg max-sm:gap-2.5 max-sm:px-2"
                     onClick={() => onOpenChannel(m.channelId, m.id)}
@@ -901,9 +952,10 @@ function MentionsView({
                         <span className="inline-flex items-center gap-1 text-[11px] text-base-content/60 shrink-0">
                           <Hash size={11} />{channelName(m.channelId)}
                         </span>
+                        {isNew && <span className="ml-auto size-2 shrink-0 self-center rounded-full bg-error" title="Unread" data-unread-mention />}
                       </div>
                       <div className="text-base-content/90 break-words">
-                        <MessageContent community={community} channelId={m.channelId} text={m.content} attachments={m.attachments} emojiTags={m.emojiTags} />
+                        <MessageContent community={community} channelId={m.channelId} text={m.content} attachments={m.attachments} emojiTags={m.emojiTags} mentionSource={m.raw} collapse={false} />
                       </div>
                     </div>
                   </button>
@@ -935,6 +987,7 @@ function SidePanel({
   favorites,
   onOpenThread,
   onCloseThread,
+  onExpandThread,
   onClose,
 }: {
   mode: "members" | "threads";
@@ -944,6 +997,7 @@ function SidePanel({
   favorites: Emoji[];
   onOpenThread: (id: string) => void;
   onCloseThread: () => void;
+  onExpandThread: (rootId: string) => void;
   onClose: () => void;
 }) {
   const community = useCommunity(cid);
@@ -953,9 +1007,16 @@ function SidePanel({
     <aside className="w-88 shrink-0 flex flex-col bg-base-200 min-h-0 max-md:fixed max-md:inset-y-0 max-md:right-0 max-md:z-40 max-md:w-[min(400px,92vw)] max-md:safe-fixed-y max-md:shadow-2xl">
       <div className="h-12 shrink-0 flex items-center justify-between gap-3 px-4">
         <span className="font-bold text-base-content">{title}</span>
-        <button className="btn btn-ghost btn-sm btn-circle" title="Close panel" onClick={onClose}>
-          <X size={18} />
-        </button>
+        <span className="flex items-center gap-1">
+          {mode === "threads" && threadRootId && (
+            <button className="btn btn-ghost btn-sm btn-circle" title="Open full page" onClick={() => onExpandThread(threadRootId)}>
+              <Maximize2 size={18} />
+            </button>
+          )}
+          <button className="btn btn-ghost btn-sm btn-circle" title="Close panel" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </span>
       </div>
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {mode === "members" ? (

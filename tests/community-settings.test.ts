@@ -20,7 +20,7 @@ vi.mock("../src/hooks/use-user-search", () => ({
   useCommunityUserNames: () => new Map(),
 }));
 vi.mock("../src/services/read-state", () => ({ clearCommunityReadState: vi.fn() }));
-vi.mock("../src/chat/useUnread", () => ({ useUnreadCounts: () => ({}) }));
+vi.mock("../src/chat/useUnread", () => ({ useCommunityUnread: () => undefined }));
 vi.mock("../src/hooks/use-channel-roster", () => ({ useChannelRoster: () => ({ fold: { present: [], claims: new Map() }, roster: [] }) }));
 vi.mock("../src/services/toasts", () => ({ toastError: vi.fn(), toastSuccess: vi.fn() }));
 vi.mock("../src/components/User", () => ({ UserAvatar: () => null, UserName: () => "Member" }));

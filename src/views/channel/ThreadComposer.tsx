@@ -4,36 +4,36 @@ import { UserName } from "../../components/User";
 import { MessageEditor, type MessageEditorHandle } from "../../components/MessageEditor";
 import { EmojiPicker } from "../../components/EmojiPicker";
 import { dedupeEmojis, type Emoji } from "../../helpers/emoji";
-import type { ConcordChannelDraft, ConcordCommunity, Drafts, Media } from "@applesauce/concord";
+import type { ConcordChannelDraft, ConcordCommunity, Media } from "@applesauce/concord";
 import { useChannelDraft } from "../../hooks/use-channel-draft";
+import { sendErrorText, useWriteReadiness, writeReasonText, writeRefused } from "../../hooks/use-write-readiness";
 
 export function ThreadComposer({
   community,
+  channelId,
   draft,
   replyingTo,
   fullPage,
   favorites,
   onClear,
-  onSend,
 }: {
   community: ConcordCommunity;
+  channelId: string;
   draft: ConcordChannelDraft;
   replyingTo: string | null;
   fullPage: boolean;
   favorites: Emoji[];
   onClear: () => void;
-  onSend: (
-    text: string,
-    files: readonly File[],
-    onProgress: (progress: Media.ConcordUploadProgress) => void,
-    emojis: readonly Emoji[],
-  ) => Promise<void>;
 }) {
   const saved = useChannelDraft(draft);
   const text = saved.value.text;
   const files = saved.value.files ?? [];
   const setText = (value: string | ((previous: string) => string)) =>
     saved.update({ text: typeof value === "function" ? value(text) : value });
+  // Thread replies wait on the channel's own reply dependencies (SDK writeReadiness$("reply")).
+  const readiness = useWriteReadiness(community, channelId, "reply");
+  const writable = readiness?.ready === true;
+  const waitingText = readiness && !readiness.ready ? writeReasonText(readiness.reason) : "Connecting…";
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -46,23 +46,18 @@ export function ThreadComposer({
 
   async function send() {
     const value = text.trim();
-    if ((!value && !files.length) || sending || !saved.ready) return;
+    if ((!value && !files.length) || sending || !saved.ready || !writable) return;
     setSending(true);
     setError("");
     try {
       // Retried/restored drafts may reference emoji no longer in favorites.
       // Prefer current definitions when the same shortcode is still available.
       saved.update({ emojis: dedupeEmojis([...favorites, ...(saved.value.emojis ?? [])]) });
-      // SDK thread drafts support text and custom emoji; only attachments still
-      // need the app's upload/publication adapter.
-      const publish = files.length
-        ? (snapshot: Readonly<Drafts.ConcordMessageDraft>) =>
-          onSend(snapshot.text, snapshot.files ?? [], setUpload, snapshot.emojis ?? [])
-        : undefined;
-      await saved.send(undefined, publish);
-      if (replyingTo && (fullPage || publish)) onClear();
+      const attached = files.length > 0;
+      await saved.send({ onUploadProgress: setUpload });
+      if (replyingTo && (fullPage || attached)) onClear();
     } catch (err) {
-      setError(String(err));
+      setError(sendErrorText(err) ?? String(err));
     } finally {
       setUpload(null);
       setSending(false);
@@ -74,6 +69,10 @@ export function ThreadComposer({
     const insert = typeof emoji === "string" ? emoji : `:${emoji.shortcode}:`;
     if (editorRef.current) editorRef.current.insertText(insert);
     else setText((t) => `${t}${insert}`);
+  }
+
+  if (writeRefused(readiness)) {
+    return <p role="status" className={fullPage ? "px-4 py-4 text-base-content/70" : "shrink-0 px-4 pb-4 text-base-content/70"}>{writeReasonText(readiness.reason)}</p>;
   }
 
   return (
@@ -144,15 +143,15 @@ export function ThreadComposer({
           submitOnEnter={!fullPage}
           onSubmit={() => void send()}
           ariaLabel="Reply"
-          placeholder={replyingTo ? "Write a reply…" : "Reply in thread"}
+          placeholder={!writable ? waitingText : replyingTo ? "Write a reply…" : "Reply in thread"}
           className={fullPage ? "textarea w-full min-h-24 bg-base-100 text-base" : "py-1.5 max-h-35 overflow-y-auto leading-snug text-base-content"}
           wrapperClassName={fullPage ? "order-first w-full" : "flex-1 self-center"}
         />
         <button
           className={fullPage ? "btn btn-primary text-base ml-auto" : "btn btn-primary btn-sm btn-circle shrink-0"}
-          title={fullPage ? "Post reply" : "Send"}
+          title={!writable ? waitingText : fullPage ? "Post reply" : "Send"}
           onClick={send}
-          disabled={!saved.ready || sending || (!text.trim() && !files.length)}
+          disabled={!saved.ready || sending || !writable || (!text.trim() && !files.length)}
         >
           {sending ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
           {fullPage && (sending ? "Posting…" : "Post reply")}

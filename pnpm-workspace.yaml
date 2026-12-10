@@ -1,7 +1,7 @@
 allowBuilds:
   esbuild: true
 minimumReleaseAgeExclude:
-  - '@jsr/applesauce__concord@0.3.0'
+  - '@jsr/applesauce__concord@0.4.0'
   - applesauce-common@7.1.2
   - applesauce-extra@7.4.1
   - applesauce-loaders@7.4.0

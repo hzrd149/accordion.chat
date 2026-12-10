@@ -3,10 +3,10 @@ import type { ChannelView, ConcordCommunity } from "@applesauce/concord";
 import { PERM } from "@applesauce/concord";
 import { ChevronRight, Eye, KeyRound, Lock, PencilOff, Search, Volume2 } from "lucide-react";
 import { useNavigate } from "react-router";
-import { use$, useActiveAccount } from "applesauce-react/hooks";
+import { use$ } from "applesauce-react/hooks";
 import { useCommunity } from "../../hooks/use-community";
 import { useChannelRoster } from "../../hooks/use-channel-roster";
-import { useUnreadCounts } from "../../chat/useUnread";
+import { useCommunityUnread } from "../../chat/useUnread";
 import { channelRoleId, channelRoster } from "../../chat/channel-roles";
 import { arrangeChannels, type CategoryDocument } from "@applesauce/concord/helpers";
 import { NO_CHANNEL_VIEWS, channelLabel, isForum } from "./shared";
@@ -23,8 +23,6 @@ const NO_GRANTS: ReadonlyMap<string, string[]> = new Map();
  */
 export function ChannelDashboard({ cid }: { cid: string }) {
   const community = useCommunity(cid);
-  const account = useActiveAccount();
-  const pubkey = account?.pubkey ?? "";
   const channels = use$(community?.channelViews$) ?? NO_CHANNEL_VIEWS;
   const roles = use$(community?.roles$);
   const members = use$(community?.members$) ?? NO_MEMBERS;
@@ -34,7 +32,7 @@ export function ChannelDashboard({ cid }: { cid: string }) {
   const [query, setQuery] = useState("");
 
   const accessibleIds = useMemo(() => channels.filter((c) => c.accessible).map((c) => c.channel_id), [channels]);
-  const unread = useUnreadCounts(community, cid, accessibleIds, pubkey);
+  const unread = useCommunityUnread(community);
 
   const needle = query.trim().toLowerCase();
   const visible = needle
@@ -43,7 +41,7 @@ export function ChannelDashboard({ cid }: { cid: string }) {
   const groups = arrangeChannels(visible, categories);
   const owner = community?.material.owner ?? "";
   const privateIn = channels.filter((c) => c.private && c.accessible).length;
-  const unreadTotal = accessibleIds.filter((id) => (unread[id]?.count ?? 0) > 0).length;
+  const unreadTotal = accessibleIds.filter((id) => (unread?.channels.get(id)?.messages.count ?? 0) > 0).length;
 
   return (
     <>
@@ -86,8 +84,8 @@ export function ChannelDashboard({ cid }: { cid: string }) {
                 cid={cid}
                 community={community}
                 channel={ch}
-                unread={unread[ch.channel_id]?.count ?? 0}
-                mention={unread[ch.channel_id]?.mention ?? false}
+                unread={unread?.channels.get(ch.channel_id)?.messages.count ?? 0}
+                mention={(unread?.channels.get(ch.channel_id)?.mentions.count ?? 0) > 0}
                 memberCount={ch.private && roles && channelRoleId(ch.channel_id, roles) ? channelRoster(ch.channel_id, owner, roles, members, grants).length : undefined}
                 rolesV2={rolesV2}
               />

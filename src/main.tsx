@@ -15,6 +15,8 @@ loadAccounts();
 initializeLogout();
 startConcord();
 startMessages();
+// Automated-test hooks (window.__accordionTest); compiled out unless VITE_TEST_DRIVER=1.
+if (import.meta.env.VITE_TEST_DRIVER === "1") void import("./services/test-driver");
 
 // NOTE: intentionally NOT wrapped in <StrictMode>. StrictMode's dev-only
 // mount → unmount → remount double-invoke tears down and rebuilds the LiveKit

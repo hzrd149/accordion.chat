@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
 import { nip19 } from "nostr-tools";
-import { docToText, findMentionQuery, insertMention, insertChannelMention, messageEditorExtensions, textToDoc } from "../src/helpers/message-editor";
+import { docRoleIds, docToText, findMentionQuery, insertMention, insertChannelMention, insertRoleMention, messageEditorExtensions, textToDoc } from "../src/helpers/message-editor";
 
 const alice = "a".repeat(64);
 const bob = "b".repeat(64);
@@ -84,5 +84,25 @@ describe("message editor document", () => {
     e.commands.setTextSelection(e.state.doc.content.size - 1);
     expect(findMentionQuery(e)).toBeNull();
     expect(insertChannelMention(e, { from: 1, to: 1 }, "../settings")).toBe(false);
+  });
+
+  it("loads @Name as a role chip only for the draft's roles and round-trips it", () => {
+    const mods = { id: alice, name: "Mods" };
+    const plus = { id: bob, name: "C++ (devs)" };
+    editor = new Editor({ extensions: messageEditorExtensions(), content: textToDoc("hi @Mods, @C++ (devs) and @Other", [mods, plus]) });
+    expect(docRoleIds(editor)).toEqual([alice, bob]);
+    expect(docToText(editor)).toBe("hi @Mods, @C++ (devs) and @Other");
+    editor.destroy();
+    editor = new Editor({ extensions: messageEditorExtensions(), content: textToDoc("hi @Mods") });
+    expect(docRoleIds(editor)).toEqual([]);
+  });
+
+  it("replaces an @query with a role chip", () => {
+    const e = make("ping @mo");
+    e.commands.setTextSelection(e.state.doc.content.size - 1);
+    expect(insertRoleMention(e, findMentionQuery(e)!, { id: alice, name: "Mods" })).toBe(true);
+    expect(docToText(e)).toBe("ping @Mods ");
+    expect(docRoleIds(e)).toEqual([alice]);
+    expect(insertRoleMention(e, { from: 1, to: 1 }, { id: "nope", name: "X" })).toBe(false);
   });
 });

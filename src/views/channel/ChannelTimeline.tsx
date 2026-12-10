@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import { markdownPreview } from "../../helpers/markdown";
+import { useVirtualizer, type Virtualizer, type VirtualizerOptions } from "@tanstack/react-virtual";
 import { Hand } from "lucide-react";
 import { groupMessages } from "../../helpers/util";
 import { useDevMode } from "../../hooks/use-dev-mode";
@@ -10,6 +11,9 @@ import { ChannelMessage } from "./ChannelMessage";
 import type { ReplyTarget } from "./types";
 import { createMessageHeightCache } from "../../helpers/message-heights";
 import { MeasuredMessage } from "../../components/MeasuredMessage";
+
+/** A replied-to message as one line of plain text. */
+const previewOf = (content: string | undefined) => content === undefined ? "message" : markdownPreview(content) || "message";
 
 export interface ChannelTimelineHandle {
   scrollToMessage(id: string, align?: "start" | "center"): boolean;
@@ -27,6 +31,34 @@ function NewMessagesDivider() {
 }
 
 const HISTORY_STATUS_HEIGHT = 40;
+const BOTTOM_GAP = 16;
+const AT_BOTTOM = 80;
+
+type ChatVirtualizer = Virtualizer<HTMLDivElement, HTMLDivElement>;
+
+// The scroller is `flex-col-reverse`, so the browser starts it at the newest
+// message and its scrollTop runs from 0 at the bottom to negative values going
+// up. The virtualizer works in distance from the bottom instead: index 0 is the
+// newest row, offset = -scrollTop. Older pages then append past the end without
+// moving the reader.
+const observeFromBottom: VirtualizerOptions<HTMLDivElement, HTMLDivElement>["observeElementOffset"] = (instance, cb) => {
+  const el = instance.scrollElement;
+  if (!el) return;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const scrolling = () => {
+    cb(-el.scrollTop, true);
+    clearTimeout(idle);
+    idle = setTimeout(() => cb(-el.scrollTop, false), 150);
+  };
+  el.addEventListener("scroll", scrolling, { passive: true });
+  return () => {
+    clearTimeout(idle);
+    el.removeEventListener("scroll", scrolling);
+  };
+};
+const scrollFromBottom: VirtualizerOptions<HTMLDivElement, HTMLDivElement>["scrollToFn"] = (offset, { adjustments = 0, behavior }, instance) => {
+  instance.scrollElement?.scrollTo({ top: -(offset + adjustments), behavior });
+};
 
 export const ChannelTimeline = memo(function ChannelTimeline({
   ref,
@@ -74,25 +106,26 @@ export const ChannelTimeline = memo(function ChannelTimeline({
   const byId = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
   // Collapse consecutive messages from the same author (within 2 min) into one
   // avatar group — Discord/Slack style. Replies always start a fresh header.
+  // Newest first: index 0 sits at the bottom of the reversed scroller.
   const rows = useMemo(
     () => groupMessages(messages).flatMap((group) => group.map((message, i) => ({
       message,
       showHeader: i === 0 || Boolean(message.replyTo),
       groupStart: i === 0 && message !== messages[0],
       divider: message.id === dividerId,
-    }))),
+    }))).reverse(),
     [messages, dividerId],
   );
   const devMode = useDevMode();
   const scrollRef = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<string | null>(null);
   const reportedAtBottom = useRef<boolean | undefined>(undefined);
-  const started = useRef(false);
+  const newestKey = useRef<string | undefined>(undefined);
   const [cache] = useState(createMessageHeightCache);
   const [width, setWidth] = useState(0);
   const getItemKey = useCallback((index: number) => rows[index].message.id, [rows]);
-  const onVirtualChange = useCallback((instance: Virtualizer<HTMLDivElement, HTMLDivElement>) => {
-    const atBottom = instance.isAtEnd();
+  const onVirtualChange = useCallback((instance: ChatVirtualizer) => {
+    const atBottom = (instance.scrollOffset ?? 0) <= AT_BOTTOM;
     if (reportedAtBottom.current === atBottom) return;
     reportedAtBottom.current = atBottom;
     onAtBottomChange(atBottom);
@@ -109,16 +142,20 @@ export const ChannelTimeline = memo(function ChannelTimeline({
     // Mount a render-ahead buffer in both directions so attachment downloads
     // and decryption start before a message reaches the viewport.
     overscan: 16,
-    anchorTo: "end",
-    followOnAppend: true,
-    scrollEndThreshold: 80,
+    observeElementOffset: observeFromBottom,
+    scrollToFn: scrollFromBottom,
+    paddingStart: BOTTOM_GAP,
     // Room for the history status above the oldest message.
-    paddingStart: HISTORY_STATUS_HEIGHT,
-    paddingEnd: 16,
+    paddingEnd: HISTORY_STATUS_HEIGHT,
     onChange: onVirtualChange,
   });
+  // A row that resizes entirely below the viewport (newer than what is on
+  // screen) would push the reader up; compensate for it.
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) =>
     item.end <= (instance.scrollOffset ?? 0);
+  // Its own raw scrollTop read must use the same bottom-up coordinates.
+  (virtualizer as unknown as { _readElementOffset: () => number | null })._readElementOffset = () =>
+    scrollRef.current ? -scrollRef.current.scrollTop : null;
 
   useLayoutEffect(() => {
     const el = scrollRef.current!;
@@ -154,34 +191,39 @@ export const ChannelTimeline = memo(function ChannelTimeline({
     scrollToMessage(id, align = "center") {
       const index = rows.findIndex((row) => row.message.id === id);
       if (index < 0) return false;
-      started.current = true;
       pendingFocus.current = id;
       // Unknown intermediate heights make smooth scrolling an unstable target.
-      virtualizer.scrollToIndex(index, { align, behavior: "auto" });
+      // Offsets run bottom-up, so the top of the viewport is the "end" edge.
+      virtualizer.scrollToIndex(index, { align: align === "start" ? "end" : align, behavior: "auto" });
       focusTarget();
       return true;
     },
   }), [rows, virtualizer, focusTarget]);
   useLayoutEffect(focusTarget);
 
+  // New messages land at index 0. At the bottom the reversed scroller already
+  // shows them; scrolled up, keep what the reader sees in place.
   useLayoutEffect(() => {
-    if (!width || !rows.length || started.current) return;
-    started.current = true;
-    virtualizer.scrollToEnd();
-  }, [rows.length, width, virtualizer]);
+    const previous = newestKey.current;
+    newestKey.current = rows[0]?.message.id;
+    if (!previous || previous === newestKey.current) return;
+    const offset = virtualizer.scrollOffset ?? 0;
+    if (offset <= AT_BOTTOM) return;
+    const index = rows.findIndex((row) => row.message.id === previous);
+    const item = index > 0 ? virtualizer.measurementsCache[index] : undefined;
+    if (item) virtualizer.scrollToOffset(offset + item.start - BOTTOM_GAP);
+  }, [rows, virtualizer]);
 
   const items = virtualizer.getVirtualItems();
-  const firstVisibleIndex = items[0]?.index ?? 0;
+  const oldestVisibleIndex = items.at(-1)?.index ?? 0;
   useEffect(() => {
-    if (!historyLoading && !historyLocalEnd && !historyError && firstVisibleIndex < 10) onLoadOlder?.();
-  }, [firstVisibleIndex, historyLoading, historyLocalEnd, historyError, onLoadOlder, messages]);
-  // Keep a short conversation bottom-aligned without reversing scroll offsets.
+    if (!historyLoading && !historyLocalEnd && !historyError && oldestVisibleIndex >= rows.length - 10) onLoadOlder?.();
+  }, [oldestVisibleIndex, rows.length, historyLoading, historyLocalEnd, historyError, onLoadOlder, messages]);
   const total = virtualizer.getTotalSize();
-  const topInset = Math.max(0, (virtualizer.scrollRect?.height ?? 0) - total);
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
-      <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden [overflow-anchor:none]" ref={scrollRef}
+      <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden [overflow-anchor:none] flex flex-col-reverse" ref={scrollRef}
         onWheel={() => virtualizer.cancelScroll()}
         onTouchStart={() => virtualizer.cancelScroll()}
         onKeyDown={(event) => {
@@ -193,27 +235,28 @@ export const ChannelTimeline = memo(function ChannelTimeline({
             <div>No messages loaded in #{channelName} yet.</div>
           </div>
         ) : (
-          <div className="relative w-full" style={{ height: total + topInset }}>
-            <div role="status" className="absolute left-0 flex w-full items-center justify-center gap-2 px-4 text-xs text-base-content/60"
-              style={{ top: topInset, height: HISTORY_STATUS_HEIGHT }}>
+          <div className="relative w-full shrink-0" style={{ height: total }}>
+            <div role="status" className="absolute left-0 top-0 flex w-full items-center justify-center gap-2 px-4 text-xs text-base-content/60"
+              style={{ height: HISTORY_STATUS_HEIGHT }}>
               {historyError ? <><span>{historyError}</span><button type="button" className="btn btn-ghost btn-xs" onClick={onRetryHistory}>Retry</button></>
                 : historyLoading ? <><span className="loading loading-spinner loading-xs" /> Loading history…</>
                 : historyLocalEnd ? "No older messages stored locally. Synced history appears automatically." : null}
             </div>
-            {items.map((item) => {
+            {/* DOM order oldest → newest for reading and tab order; rows are placed bottom-up. */}
+            {items.toReversed().map((item) => {
               const layout = rows[item.index];
               const m = layout.message;
               return (
                 <div key={m.id} data-index={item.index} ref={virtualizer.measureElement}
-                  className="absolute left-0 top-0 w-full focus-within:z-10"
-                  style={{ top: item.start + topInset }}>
+                  className="absolute left-0 w-full focus-within:z-10"
+                  style={{ bottom: item.start }}>
                   <MeasuredMessage layout={layout} width={width} cache={cache}>
                     {layout.divider && <NewMessagesDivider />}
                     <ChannelMessage
                       m={m}
                       showHeader={layout.showHeader}
                       groupStart={layout.groupStart}
-                      replyPreview={m.replyTo ? byId.get(m.replyTo.id)?.content ?? "message" : undefined}
+                      replyPreview={m.replyTo ? previewOf(byId.get(m.replyTo.id)?.content) : undefined}
                       ownerPubkey={ownerPubkey}
                       myPubkey={myPubkey}
                       canWrite={canWrite}

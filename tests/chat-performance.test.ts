@@ -17,14 +17,16 @@ it("profiles a 2000-rumor channel and verifies four consumers share identical pr
     rumors.push({ id: `edit-${i}`, kind: 3302, pubkey: `author-${i % 20}`, content: `Edited ${i}`,
       created_at: 4000 + i, tags: [["e", `message-${i}`]] });
   }
-  const visible = rumors.filter((rumor) => rumor.kind === 9).map((rumor) => ({ rumor, content: rumor.content }));
-  for (let i = 0; i < 20; i++) foldChannel(visible, rumors);
+  const reactions = rumors.filter((rumor) => rumor.kind === 7);
+  const visible = rumors.filter((rumor) => rumor.kind === 9).map((rumor) => ({
+    rumor, content: rumor.content, reactions: reactions.filter((reaction) => reaction.tags[0][1] === rumor.id),
+  }));
+  for (let i = 0; i < 20; i++) foldChannel(visible);
   const count = 100;
   const start = performance.now();
-  for (let i = 0; i < count; i++) foldChannel(visible, rumors);
+  for (let i = 0; i < count; i++) foldChannel(visible);
   const singleMs = (performance.now() - start) / count;
-  const inputs$ = new BehaviorSubject(rumors);
-  const channel = { id: "channel", messages$: new BehaviorSubject(visible), timeline$: () => inputs$ };
+  const channel = { id: "channel", messages$: new BehaviorSubject(visible) };
   const community = { channels$: new BehaviorSubject([channel]) } as unknown as ConcordCommunity;
   const views: unknown[] = [];
   const subs = Array.from({ length: 4 }, () => channelProjection(community, "channel").subscribe((v) => views.push(v)));
