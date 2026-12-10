@@ -64,7 +64,12 @@ async function fileName(accountPubkey: string, communityId: string): Promise<str
  */
 export async function openSqliteEnvelopeConnection(accountPubkey: string, communityId: string) {
   const worker = sqliteWorker();
-  const handle = await worker.request({ type: "open", name: await fileName(accountPubkey, communityId) }) as number;
+  const handle = await worker.request({
+    type: "open",
+    name: await fileName(accountPubkey, communityId),
+    // Benchmark hook only: `?pragmas=` on the bench page overrides the connection pragmas.
+    pragmas: new URLSearchParams(globalThis.location?.search).get("pragmas") ?? undefined,
+  }) as number;
   let closed = false;
   return {
     execute: (sql: string, params: SqliteValue[] = []) => closed

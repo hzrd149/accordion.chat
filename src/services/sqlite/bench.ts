@@ -1,6 +1,6 @@
 /** Spike benchmark: memory vs IndexedDB vs SQLite WASM envelope databases through the public SDK API. */
 import { Envelopes } from "@applesauce/concord";
-import { createSqliteEnvelopeDatabaseFactory, sqliteWorker } from "./envelopes";
+import { createSqliteEnvelopeDatabaseFactory, openSqliteEnvelopeConnection, sqliteWorker } from "./envelopes";
 
 type Kind = "memory" | "indexeddb" | "sqlite";
 type Database = Envelopes.ConcordEnvelopeDatabase;
@@ -77,4 +77,14 @@ export async function runBench(kind: Kind, n = 10_000, batch = 100, channels = 1
   return out;
 }
 
-Object.assign(globalThis, { runBench, sqliteInfo: () => sqliteWorker().request({ type: "info" }) });
+/** Bare postMessage round trip: sequential `SELECT 1` statements on an open connection. */
+export async function roundTrips(count = 2000) {
+  const connection = await openSqliteEnvelopeConnection("rt", `rt-${Date.now()}`);
+  const start = performance.now();
+  for (let i = 0; i < count; i++) await connection.execute("SELECT 1");
+  const perUs = Math.round((performance.now() - start) * 1000 / count);
+  await connection.close();
+  return perUs;
+}
+
+Object.assign(globalThis, { runBench, roundTrips, sqliteProbe: () => sqliteWorker().request({ type: "probe" }), sqliteInfo: () => sqliteWorker().request({ type: "info" }) });
