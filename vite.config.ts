@@ -29,6 +29,9 @@ export default defineConfig({
 	// applesauce-react load two different React copies ("Invalid hook call"). Force
 	// a single instance from the app's node_modules.
 	resolve: { dedupe: ["react", "react-dom"] },
+	// sqlite-wasm locates sqlite3.wasm via import.meta.url; pre-bundling breaks that path.
+	optimizeDeps: { exclude: ["@sqlite.org/sqlite-wasm"] },
+	worker: { format: "es" },
 	plugins: [
 		tailwindcss(),
 		react(),
