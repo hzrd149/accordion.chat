@@ -15,7 +15,7 @@ vi.mock("../services/discover-signals", () => ({
 }));
 vi.mock("../services/channel-peek", () => ({ channelPeek$, PEEK_TTL_MS: TTL }));
 
-const { ACTIVITY_DWELL_MS, resetInViewObserver, useCardActivity, useCardSignals, useInView } = await import("./use-card-activity");
+const { ACTIVITY_DWELL_MS, resetInViewObserver, useCardActivity, useCardSignals, useChannelPeek, useInView } = await import("./use-card-activity");
 type SignalCard = import("../services/discover-signals").SignalCard;
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -164,6 +164,67 @@ describe("useCardSignals", () => {
     expect(activity$).toHaveBeenCalledTimes(1);
     // A failed peek waits out its TTL instead of retrying while visible.
     expect(channelPeek$).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("answers across keys", () => {
+  let value: unknown;
+  function Activity({ card, ids }: { card: SignalCard; ids?: string[] }) {
+    value = useCardActivity(card, true, ids);
+    return null;
+  }
+  function Peek({ card }: { card: SignalCard }) {
+    value = useChannelPeek(card as never, true);
+    return null;
+  }
+  const other = { cid: "d".repeat(64), bundle: { root_epoch: 1 } } as unknown as SignalCard;
+
+  it("does not show one card's activity for another, pending or failed", async () => {
+    act(() => root.render(createElement(Activity, { card: CARD })));
+    await wait(ACTIVITY_DWELL_MS);
+    expect(value).toBe(1234);
+    activity$.mockReturnValue(EMPTY);
+    act(() => root.render(createElement(Activity, { card: other })));
+    expect(value).toBeUndefined();
+    await wait(ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(2);
+    expect(value).toBeUndefined();
+  });
+
+  it("keeps the bundle-only answer through a failed refined probe, which only adds addresses", async () => {
+    act(() => root.render(createElement(Activity, { card: CARD })));
+    await wait(ACTIVITY_DWELL_MS);
+    activity$.mockReturnValue(EMPTY);
+    act(() => root.render(createElement(Activity, { card: CARD, ids: ["p1"] })));
+    await wait(ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(2);
+    expect(value).toBe(1234);
+  });
+
+  it("does not carry a refined answer back to the bundle-only key", async () => {
+    activity$.mockReturnValue(of(999));
+    act(() => root.render(createElement(Activity, { card: CARD, ids: ["p1"] })));
+    await wait(ACTIVITY_DWELL_MS);
+    expect(value).toBe(999);
+    activity$.mockReturnValue(EMPTY);
+    act(() => root.render(createElement(Activity, { card: CARD })));
+    expect(value).toBeUndefined();
+    await wait(ACTIVITY_DWELL_MS);
+    expect(value).toBeUndefined();
+  });
+
+  it("does not show a peek for a bundle with another control_pk", async () => {
+    channelPeek$.mockReset().mockReturnValue(of({ count: 3, publicIds: [] }));
+    const withPk = (pk: string) => ({ ...CARD, bundle: { ...CARD.bundle, control_pk: pk } }) as unknown as SignalCard;
+    act(() => root.render(createElement(Peek, { card: withPk("a".repeat(64)) })));
+    await wait(ACTIVITY_DWELL_MS);
+    expect(value).toEqual({ count: 3, publicIds: [] });
+    channelPeek$.mockReturnValue(EMPTY);
+    act(() => root.render(createElement(Peek, { card: withPk("b".repeat(64)) })));
+    expect(value).toBeUndefined();
+    await wait(ACTIVITY_DWELL_MS);
+    expect(channelPeek$).toHaveBeenCalledTimes(2);
+    expect(value).toBeUndefined();
   });
 });
 

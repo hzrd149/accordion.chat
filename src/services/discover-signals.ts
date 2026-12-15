@@ -17,11 +17,14 @@
 //
 // Once the channel peek (services/channel-peek.ts) knows a community's public
 // channels, the card probes again with `publicIds`: the public channel
-// addresses join the authors and the guestbook leaves them. The guestbook is
-// writable by anyone holding the (public) link, so a stranger could make a
-// card look "Active 1m ago"; control and channel addresses can only be written
-// by members with keys. Rule: guestbook wraps count only until the peek has
-// answered (or when it never does); after it, they are ignored.
+// addresses join the others, guestbook included, so join activity still
+// counts.
+//
+// Activity is an unauthenticated hint. Every address probed here is derived
+// from material in the public link (`community_root`, the bundle's channel
+// keys) or, for the control address, publishable by anyone, and only the outer
+// wrap is read, never the sealed author. So anyone holding the link can make a
+// card look "Active 1m ago"; future-dated wraps are ignored, nothing more.
 import { Observable, catchError, defer, EMPTY, lastValueFrom, toArray } from "rxjs";
 import type { Filter, NostrEvent } from "applesauce-core/helpers";
 import { STOCK_RELAYS, filterRelays } from "@applesauce/concord/helpers";
@@ -100,8 +103,10 @@ export function createDiscoverSignals(deps: DiscoverSignalDeps) {
     while (map.size > ACTIVITY_CACHE_LIMIT) map.delete(map.keys().next().value!);
   }
 
-  function settle(key: string, value: Activity | undefined) {
-    const probe = probes.get(key);
+  /** Settle `probe`, unless it already was (a newer probe of its key is left alone). */
+  function settle(probe: Probe, value: Activity | undefined) {
+    const key = probe.target.cid;
+    if (probes.get(key) !== probe) return;
     probes.delete(key);
     if (value !== undefined) {
       failures.delete(key);
@@ -111,7 +116,7 @@ export function createDiscoverSignals(deps: DiscoverSignalDeps) {
       const wait = Math.min(retryMs * 2 ** (count - 1), ACTIVITY_RETRY_MAX_MS);
       remember(failures, key, { count, until: clock() + wait });
     }
-    for (const subscriber of probe?.subscribers ?? []) {
+    for (const subscriber of probe.subscribers) {
       if (value !== undefined) subscriber.next(value);
       subscriber.complete();
     }
@@ -121,6 +126,15 @@ export function createDiscoverSignals(deps: DiscoverSignalDeps) {
     timer = undefined;
     const queued = [...probes.values()].filter((probe) => !probe.sent);
     for (const probe of queued) probe.sent = true;
+    try {
+      await ask(queued);
+    } finally {
+      // Whatever a throw left unsettled learned nothing; sent probes are never asked again.
+      for (const probe of queued) settle(probe, undefined);
+    }
+  }
+
+  async function ask(queued: Probe[]) {
     const targets = queued.map((probe) => probe.target);
     const now = deps.now();
     const batches = activityBatches(targets, now);
@@ -134,9 +148,10 @@ export function createDiscoverSignals(deps: DiscoverSignalDeps) {
       }
     }
     // Nothing to ask for (no relays or no addresses): unknown, not cached.
-    for (const target of targets) if (!tally.has(target.cid)) settle(target.cid, undefined);
+    for (const probe of queued) if (!tally.has(probe.target.cid)) settle(probe, undefined);
+    const byKey = new Map(queued.map((probe) => [probe.target.cid, probe]));
 
-    await Promise.all(batches.map(async (batch) => {
+    await Promise.allSettled(batches.map(async (batch) => {
       let failed = false;
       // Keep what arrived before a stalled relay times out. Only the time of each wrap is kept.
       const events = await lastValueFrom(
@@ -154,15 +169,15 @@ export function createDiscoverSignals(deps: DiscoverSignalDeps) {
         const value = newest.get(cid);
         if (value !== undefined && value > (entry.newest ?? -Infinity)) entry.newest = value;
         // Null only when some relay answered; if every relay failed, the probe learned nothing.
-        if (entry.pending === 0) settle(cid, entry.newest ?? (entry.answered ? null : undefined));
+        if (entry.pending === 0) settle(byKey.get(cid)!, entry.newest ?? (entry.answered ? null : undefined));
       }
     }));
   }
 
   /**
    * The newest wrap time on `card`'s stream addresses: with `publicIds`
-   * (from the channel peek), its control and channel addresses only, cached
-   * apart from the bundle-only probe. Emits once (from the
+   * (from the channel peek), its public channel addresses too, cached apart
+   * from the bundle-only probe. Emits once (from the
    * cache or after its batch) and completes; completes without a value when
    * the probe learned nothing. Such a key is probed again only after its
    * backoff: a subscription made sooner waits for it (and asks nothing if it
@@ -184,13 +199,11 @@ export function createDiscoverSignals(deps: DiscoverSignalDeps) {
           const target: ActivityTarget = {
             cid: key,
             relays: activityRelays(card.bundle.relays),
-            authors: publicIds
-              ? streamAuthors(card.bundle, publicIds, { guestbook: false })
-              : streamAuthors(card.bundle),
+            authors: streamAuthors(card.bundle, publicIds),
           };
           probe = { target, subscribers: new Set(), sent: false };
           probes.set(key, probe);
-          timer ??= setTimeout(() => void flush(), batchMs);
+          timer ??= setTimeout(() => void flush().catch(() => undefined), batchMs);
         }
         entry = probe;
         entry.subscribers.add(subscriber);

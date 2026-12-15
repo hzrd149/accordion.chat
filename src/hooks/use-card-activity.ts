@@ -41,7 +41,16 @@ export function resetInViewObserver() {
   sharedObserver = undefined;
 }
 
-type Result<T> = { key: string; group: string; value?: T; at: number; failed: boolean };
+type Result<T> = { key: string; value?: T; at: number; failed: boolean };
+
+/**
+ * Whether `previous`'s answer may stand for `key`'s: it is the same probe, or
+ * `base`, the probe every key of the card refines (a refined probe asks the
+ * same addresses and more, so the base answer is a lower bound).
+ */
+function carries<T>(previous: Result<T> | undefined, key: string, base: string): previous is Result<T> {
+  return previous !== undefined && (previous.key === key || previous.key === base);
+}
 
 /**
  * Subscribe to a one-shot probe once the card has been `visible` for
@@ -50,11 +59,13 @@ type Result<T> = { key: string; group: string; value?: T; at: number; failed: bo
  * than `ttlMs`; with `retryFailed`, also while visible after a probe that
  * learned nothing (the service must hold such retries back by a backoff),
  * else a failure waits out the TTL like an answer. Leaving view drops an
- * armed probe. The last answer for `group` stays shown while `key` changes.
+ * armed probe. While `key` refines `base`, the base answer stays shown until
+ * the refined one arrives, and through its failure; any other answer is
+ * dropped when the key changes.
  */
 function useVisibleProbe<T>(
   key: string,
-  group: string,
+  base: string,
   visible: boolean,
   ttlMs: number,
   retryFailed: boolean,
@@ -83,12 +94,12 @@ function useVisibleProbe<T>(
     const subscription = open().subscribe({
       next: (value) => {
         answered = true;
-        setResult({ key, group, value, at: Date.now(), failed: false });
+        setResult({ key, value, at: Date.now(), failed: false });
       },
       complete: () => {
         if (!answered) {
           setResult((previous) => ({
-            key, group, value: previous?.group === group ? previous.value : undefined, at: Date.now(), failed: true,
+            key, value: carries(previous, key, base) ? previous.value : undefined, at: Date.now(), failed: true,
           }));
         }
         setArmed(undefined);
@@ -98,23 +109,23 @@ function useVisibleProbe<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed, not by the opener's identity
   }, [armed, key]);
 
-  return result?.group === group ? result.value : undefined;
+  return carries(result, key, base) ? result.value : undefined;
 }
 
 /**
  * The newest wrap time on a Discover card's community: `undefined` while
- * unknown. With `publicIds` (from the channel peek) the probe covers the
- * public channels and ignores the guestbook (see services/discover-signals.ts);
- * the bundle-only answer stays shown until that one arrives.
+ * unknown, and only a hint (see services/discover-signals.ts). With
+ * `publicIds` (from the channel peek) the probe covers the public channels
+ * too; the bundle-only answer stays shown until that one arrives.
  */
 export function useCardActivity(card: SignalCard, visible: boolean, publicIds?: readonly string[]): Activity | undefined {
-  const group = `${card.cid}:${card.bundle.root_epoch}`;
-  return useVisibleProbe(activityKey(card, publicIds), group, visible, ACTIVITY_TTL_MS, true, () => activity$(card, publicIds));
+  return useVisibleProbe(activityKey(card, publicIds), activityKey(card), visible, ACTIVITY_TTL_MS, true, () => activity$(card, publicIds));
 }
 
 /** A Discover card's channel peek: `undefined` while unknown. */
 export function useChannelPeek(card: PeekCard, visible: boolean): ChannelPeek | undefined {
-  const key = `${card.cid}:${card.bundle.root_epoch}`;
+  // The bundle's own control_pk, if any, so a re-resolved bundle with another one peeks again.
+  const key = `${card.cid}:${card.bundle.root_epoch}:${card.bundle.control_pk ?? ""}`;
   return useVisibleProbe(key, key, visible, PEEK_TTL_MS, false, () => channelPeek$(card));
 }
 

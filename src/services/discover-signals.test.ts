@@ -256,37 +256,51 @@ describe("createDiscoverSignals", () => {
 });
 
 describe("public channel ids from the peek", () => {
-  it("probe the public channels and the control address, not the guestbook, under their own key", async () => {
+  it("probe the public channels as well as the bundle's addresses, guestbook included, under their own key", async () => {
     const one = fix(card());
     const publicId = hex();
     const [guestbook] = streamAuthors(one.bundle);
     const channelAuthor = streamAuthors(one.bundle, [publicId]).at(-1)!;
-    const pool = fakePool([wrap(guestbook, NOW - 60), wrap(channelAuthor, NOW - 7_200)]);
+    const pool = fakePool([wrap(guestbook, NOW - 7_200), wrap(channelAuthor, NOW - 60)]);
     const signals = createDiscoverSignals({ pool, now: () => NOW });
 
     const base = watch(signals.activity$(one));
     await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
-    // Before the peek, a guestbook wrap (any link holder can write one) counts.
-    expect(base.seen).toEqual([NOW - 60]);
+    expect(base.seen).toEqual([NOW - 7_200]);
 
     const refined = watch(signals.activity$(one, [publicId]));
     await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
     expect(pool.calls).toHaveLength(2);
-    const authors = pool.calls[1].filters[0].authors;
-    expect(authors).toContain(channelAuthor);
-    expect(authors).not.toContain(guestbook);
-    // After it, the guestbook is ignored: the channel's own wrap is the activity.
-    expect(refined.seen).toEqual([NOW - 7_200]);
+    const authors = pool.calls[1].filters.flatMap((f) => f.authors ?? []);
+    expect(authors).toEqual(expect.arrayContaining([guestbook, channelAuthor]));
+    expect(refined.seen).toEqual([NOW - 60]);
   });
 
-  it("reports guestbook-only activity as none once the peek has answered", async () => {
+  it("still counts guestbook (join) activity once the peek has answered", async () => {
     const one = fix(card());
     const [guestbook] = streamAuthors(one.bundle);
     const pool = fakePool([wrap(guestbook, NOW - 60)]);
     const signals = createDiscoverSignals({ pool, now: () => NOW });
     const refined = watch(signals.activity$(one, []));
     await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
-    expect(refined.seen).toEqual([null]);
+    expect(refined.seen).toEqual([NOW - 60]);
+  });
+});
+
+describe("a throw while probing", () => {
+  it("settles every probe of the round as unknown instead of leaving it stuck", async () => {
+    const one = fix(card());
+    const two = fix(card([RELAY_B]));
+    // A malformed event makes the batch handler throw after the probes are marked sent.
+    const pool = {
+      request: () => new Observable<NostrEvent>((sub) => { sub.next(null as unknown as NostrEvent); sub.complete(); }),
+    };
+    const signals = createDiscoverSignals({ pool, now: () => NOW });
+    const a = watch(signals.activity$(one));
+    const b = watch(signals.activity$(two));
+    await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
+    expect(a).toEqual({ seen: [], done: true });
+    expect(b).toEqual({ seen: [], done: true });
   });
 });
 

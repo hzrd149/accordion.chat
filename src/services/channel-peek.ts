@@ -8,22 +8,27 @@
 // `community_root` at `root_epoch` (CORD-02 §5); `controlKeyFor` gives both.
 // Each wrap must sit at that address with a valid outer signature before it is
 // decoded (decodeWrap checks the seal and author binding). The fold's live
-// channels give the count, its public ones the ids that refine the activity
+// channels give the count, its public ones the ids that widen the activity
 // probe.
 //
+// Anyone can publish at the control address, so the work is capped: at most
+// `PEEK_WRAP_LIMIT` distinct wraps are opened, a peek that receives more gives
+// up unread, and opening yields to the main thread every `PEEK_CHUNK` wraps.
+//
 // It never signs, publishes or subscribes, and nothing reaches the shared
-// EventStore (`eventStore: null`). Results live in memory only, by `cid:epoch`;
-// decrypted control content is dropped as soon as it is folded. Peeks run one
-// at a time, first come first served, each bounded by `timeoutMs`; a peek
-// whose subscribers all leave before it starts is dropped. When a preview or
-// joined engine already holds the community, its `channelViews$` answers.
+// EventStore (`eventStore: null`). Results live in memory only, by
+// `cid:epoch:control address`; decrypted control content is dropped as soon as
+// it is folded. Peeks run one at a time, first come first served, each bounded
+// by `timeoutMs`; a peek whose subscribers all leave is dropped, and a running
+// one is cancelled. When a preview or joined engine already holds the
+// community, its `channelViews$` answers.
 //
 // Like the bundle itself, a peek is not root-authenticated (see the preview
 // handoff): it is a card hint, not an authority.
-import { EMPTY, Observable, catchError, defaultIfEmpty, defer, filter, map, of, take, timeout, toArray } from "rxjs";
+import { EMPTY, Observable, catchError, defaultIfEmpty, defer, distinct, filter, map, of, switchMap, take, timeout, toArray, type Subscription } from "rxjs";
 import type { Filter, NostrEvent } from "applesauce-core/helpers";
 import { verifyEvent } from "applesauce-core/helpers";
-import type { ChannelView, ConcordClient, InviteBundle } from "@applesauce/concord";
+import type { ChannelView, ConcordClient, InviteBundle, JoinMaterial } from "@applesauce/concord";
 import { GIFT_WRAP_KIND, controlKeyFor, decodeWrap, foldControl } from "@applesauce/concord/helpers";
 import type { DecodedEvent } from "@applesauce/concord";
 import { previewMaterial } from "../helpers/preview-material";
@@ -40,6 +45,10 @@ export const PEEK_REQUEST_TIMEOUT_MS = 10_000;
 export const PEEK_TTL_MS = 10 * 60 * 1000;
 /** Results kept; the oldest are evicted first. */
 export const PEEK_CACHE_LIMIT = 200;
+/** The most distinct wraps a peek opens; one that receives more gives up. */
+export const PEEK_WRAP_LIMIT = 500;
+/** Wraps opened between yields to the main thread. */
+export const PEEK_CHUNK = 50;
 
 /** What a peek learns: how many live channels, and which are public. */
 export interface ChannelPeek {
@@ -72,33 +81,105 @@ export function summarizeChannels(channels: readonly { channel_id: string; priva
 }
 
 /**
- * Open and fold a community's Control Plane wraps. Wraps not at the control
- * address, badly signed or undecodable are skipped; duplicates count once.
+ * Opens Control Plane wraps one at a time, then folds them. Wraps not at the
+ * control address, badly signed or undecodable are skipped. A wrap id counts
+ * once, but only after its signature passes, so a badly signed copy cannot
+ * mask the real wrap.
  */
+function controlOpener(material: JoinMaterial, verify: (event: NostrEvent) => boolean) {
+  const control = controlKeyFor(material);
+  const seen = new Set<string>();
+  const decoded: DecodedEvent[] = [];
+  return {
+    open(wrap: NostrEvent) {
+      if (wrap.kind !== GIFT_WRAP_KIND || wrap.pubkey !== control.pk || seen.has(wrap.id)) return;
+      if (!verify(wrap)) return;
+      seen.add(wrap.id);
+      const event = decodeWrap(wrap, control.convKey);
+      if (event) decoded.push(event);
+    },
+    fold(nowMs: number): ChannelPeek {
+      return summarizeChannels(foldControl(decoded, material, undefined, { nowMs }).channels);
+    },
+  };
+}
+
+/** Open and fold a community's Control Plane wraps at once; see {@link controlOpener}. */
 export function foldControlWraps(
   bundle: InviteBundle,
   wraps: readonly NostrEvent[],
   nowMs: number,
   verify: (event: NostrEvent) => boolean = verifyEvent,
 ): ChannelPeek {
-  const material = previewMaterial(bundle);
-  const control = controlKeyFor(material);
-  const seen = new Set<string>();
-  const decoded: DecodedEvent[] = [];
-  for (const wrap of wraps) {
-    if (wrap.kind !== GIFT_WRAP_KIND || wrap.pubkey !== control.pk || seen.has(wrap.id)) continue;
-    seen.add(wrap.id);
-    if (!verify(wrap)) continue;
-    const event = decodeWrap(wrap, control.convKey);
-    if (event) decoded.push(event);
+  const opener = controlOpener(previewMaterial(bundle), verify);
+  for (const wrap of wraps) opener.open(wrap);
+  return opener.fold(nowMs);
+}
+
+/**
+ * {@link foldControlWraps}, yielding to the main thread after every `chunk`
+ * wraps. The first chunk is opened at once; unsubscribing stops the rest.
+ */
+export function foldControlWraps$(
+  bundle: InviteBundle,
+  wraps: readonly NostrEvent[],
+  clock: () => number,
+  verify: (event: NostrEvent) => boolean = verifyEvent,
+  chunk = PEEK_CHUNK,
+): Observable<ChannelPeek> {
+  return new Observable<ChannelPeek>((subscriber) => {
+    let opener: ReturnType<typeof controlOpener>;
+    try {
+      opener = controlOpener(previewMaterial(bundle), verify);
+    } catch (error) {
+      subscriber.error(error);
+      return;
+    }
+    let index = 0;
+    let handle: ReturnType<typeof setTimeout> | undefined;
+    const step = () => {
+      try {
+        for (const end = Math.min(index + chunk, wraps.length); index < end; index++) opener.open(wraps[index]);
+        if (index < wraps.length) {
+          handle = setTimeout(step, 0);
+          return;
+        }
+        subscriber.next(opener.fold(clock()));
+        subscriber.complete();
+      } catch (error) {
+        subscriber.error(error);
+      }
+    };
+    step();
+    return () => clearTimeout(handle);
+  });
+}
+
+/** The control address a peek of `bundle` reads, or `undefined` for unreadable material. */
+function controlAddress(bundle: InviteBundle): string | undefined {
+  try {
+    return controlKeyFor(previewMaterial(bundle)).pk;
+  } catch {
+    return undefined;
   }
-  return summarizeChannels(foldControl(decoded, material, undefined, { nowMs }).channels);
+}
+
+/**
+ * A peek's cache key: `cid:epoch:control address`. The address is part of it,
+ * so a crafted bundle with a real cid but another root or `control_pk` cannot
+ * answer for the real one.
+ */
+export function peekKey(card: PeekCard, control: string): string {
+  return `${card.cid}:${card.bundle.root_epoch}:${control}`;
 }
 
 type Job = {
   key: string;
   card: PeekCard;
+  control: string;
   subscribers: Set<{ next: (value: ChannelPeek) => void; complete: () => void }>;
+  /** The running read, once started. */
+  subscription?: Subscription;
 };
 
 export function createChannelPeek(deps: ChannelPeekDeps) {
@@ -114,25 +195,26 @@ export function createChannelPeek(deps: ChannelPeekDeps) {
   /** The peek being read, if any. */
   let running: Job | undefined;
 
-  /** One peek: the REQ and the fold. Unsubscribing (the timeout) cancels the REQ. */
-  function read$(card: PeekCard): Observable<ChannelPeek | undefined> {
-    return defer(() => {
-      const control = controlKeyFor(previewMaterial(card.bundle));
-      return deps.pool.request(
+  /** One peek: the REQ and the fold. Unsubscribing (the timeout) cancels both. */
+  function read$(card: PeekCard, control: string): Observable<ChannelPeek | undefined> {
+    return defer(() =>
+      deps.pool.request(
         activityRelays(card.bundle.relays),
-        [{ kinds: [GIFT_WRAP_KIND], authors: [control.pk] }],
+        [{ kinds: [GIFT_WRAP_KIND], authors: [control], limit: PEEK_WRAP_LIMIT }],
         { timeout: requestTimeoutMs, eventStore: null },
-      ).pipe(
-        catchError(() => EMPTY),
-        toArray(),
-        map((wraps) => {
-          // Nothing came back: say nothing rather than "0 channels".
-          if (wraps.length === 0) return undefined;
-          const peek = foldControlWraps(card.bundle, wraps, clock(), verify);
-          return peek.count > 0 ? peek : undefined;
-        }),
-      );
-    });
+      ),
+    ).pipe(
+      catchError(() => EMPTY),
+      // Relays repeat each other's wraps; count each once. One past the cap is enough to give up.
+      distinct((wrap) => wrap.id),
+      take(PEEK_WRAP_LIMIT + 1),
+      toArray(),
+      switchMap((wraps) => {
+        // Nothing came back, or a flood: say nothing rather than a guess, and open nothing.
+        if (wraps.length === 0 || wraps.length > PEEK_WRAP_LIMIT) return of(undefined);
+        return foldControlWraps$(card.bundle, wraps, clock, verify).pipe(map((peek) => (peek.count > 0 ? peek : undefined)));
+      }),
+    );
   }
 
   function settle(job: Job, value: ChannelPeek | undefined) {
@@ -153,7 +235,7 @@ export function createChannelPeek(deps: ChannelPeekDeps) {
     if (!next) return;
     queue.delete(next.key);
     running = next;
-    read$(next.card).pipe(
+    const subscription = read$(next.card, next.control).pipe(
       timeout({ first: timeoutMs }),
       catchError(() => of(undefined)),
       defaultIfEmpty(undefined),
@@ -162,6 +244,8 @@ export function createChannelPeek(deps: ChannelPeekDeps) {
       settle(next, value);
       pump();
     });
+    // Still running (it did not settle synchronously): keep it, so it can be cancelled.
+    if (running === next) next.subscription = subscription;
   }
 
   /**
@@ -181,7 +265,12 @@ export function createChannelPeek(deps: ChannelPeekDeps) {
           catchError(() => EMPTY),
         ).subscribe(subscriber);
       }
-      const key = `${card.cid}:${card.bundle.root_epoch}`;
+      const control = controlAddress(card.bundle);
+      if (!control) {
+        subscriber.complete();
+        return;
+      }
+      const key = peekKey(card, control);
       const cached = cache.get(key);
       if (cached && clock() - cached.at < ttlMs) {
         subscriber.next(cached.value);
@@ -190,7 +279,7 @@ export function createChannelPeek(deps: ChannelPeekDeps) {
       }
       let job = running?.key === key ? running : queue.get(key);
       if (!job) {
-        job = { key, card, subscribers: new Set() };
+        job = { key, card, control, subscribers: new Set() };
         queue.set(key, job);
       }
       const entry = job;
@@ -198,8 +287,14 @@ export function createChannelPeek(deps: ChannelPeekDeps) {
       pump();
       return () => {
         entry.subscribers.delete(subscriber);
-        // Nobody is looking any more and it has not started: drop it.
-        if (entry !== running && entry.subscribers.size === 0 && queue.get(key) === entry) queue.delete(key);
+        if (entry.subscribers.size > 0) return;
+        // Nobody is looking any more: drop it if waiting, cancel it and move on if running.
+        if (queue.get(key) === entry) queue.delete(key);
+        else if (entry === running) {
+          running = undefined;
+          entry.subscription?.unsubscribe();
+          pump();
+        }
       };
     });
   }

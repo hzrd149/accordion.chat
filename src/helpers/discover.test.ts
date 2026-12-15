@@ -429,10 +429,6 @@ describe("streamAuthors", () => {
     expect(authors).toEqual([guestbookGroupKey(root, cid, 3).pk, hex("33")]);
   });
 
-  it("leaves the guestbook out on request", () => {
-    expect(streamAuthors(bundle, [hex("66")], { guestbook: false })).toEqual(streamAuthors(bundle, [hex("66")]).slice(1));
-  });
-
   it("yields nothing for an unreadable root", () => {
     expect(streamAuthors({ ...bundle, community_root: "xyz" })).toEqual([]);
   });
