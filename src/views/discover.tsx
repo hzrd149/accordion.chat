@@ -214,9 +214,17 @@ const DiscoverCardButton = memo(function DiscoverCardButton({ card, outside, onO
   );
 });
 
+/** How often "Active X ago" re-reads the clock; its coarsest unit is a minute. */
+const AGO_TICK_MS = 60_000;
+
 function ActiveAgo({ at }: { at: number }) {
-  // Mounted once the probe answers, so this is read just after it.
-  const [now] = useState(() => Math.floor(Date.now() / 1000));
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    // A new answer re-reads the clock at once; then it ticks every minute.
+    setNow(Math.floor(Date.now() / 1000));
+    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), AGO_TICK_MS);
+    return () => clearInterval(timer);
+  }, [at]);
   return (
     <span className="text-base-content/60" title={new Date(at * 1000).toLocaleString()}>
       Active {formatAge(Math.max(0, now - at))} ago

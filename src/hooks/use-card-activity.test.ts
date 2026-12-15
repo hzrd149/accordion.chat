@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createElement, act } from "react";
+import { createElement, act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { of } from "rxjs";
+import { EMPTY, NEVER, Observable, of } from "rxjs";
 
 const activity$ = vi.hoisted(() => vi.fn());
-vi.mock("../services/discover-signals", () => ({ activity$ }));
+const TTL = vi.hoisted(() => 5 * 60 * 1000);
+vi.mock("../services/discover-signals", () => ({ activity$, ACTIVITY_TTL_MS: TTL }));
 
-const { ACTIVITY_DWELL_MS, useCardActivity } = await import("./use-card-activity");
+const { ACTIVITY_DWELL_MS, resetInViewObserver, useCardActivity, useInView } = await import("./use-card-activity");
 type SignalCard = import("../services/discover-signals").SignalCard;
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -61,5 +62,118 @@ describe("useCardActivity", () => {
     render(false);
     await wait(10 * ACTIVITY_DWELL_MS);
     expect(activity$).not.toHaveBeenCalled();
+  });
+
+  it("does not request when unmounted during the dwell", async () => {
+    render(true);
+    await wait(ACTIVITY_DWELL_MS - 1);
+    act(() => root.unmount());
+    root = createRoot(container);
+    await wait(10 * ACTIVITY_DWELL_MS);
+    expect(activity$).not.toHaveBeenCalled();
+  });
+
+  it("re-arms after the TTL only when the card is visible again, keeping the last answer", async () => {
+    render(true);
+    await wait(ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(1);
+    activity$.mockReturnValue(of(5678));
+    // Visible all along: no refresh, even past the TTL.
+    await wait(TTL + ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(1);
+    // Hidden and shown again once the answer is older than the TTL.
+    render(false);
+    expect(shown).toBe(1234);
+    render(true);
+    await wait(ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(2);
+    expect(shown).toBe(5678);
+  });
+
+  it("does not re-arm when shown again within the TTL", async () => {
+    render(true);
+    await wait(ACTIVITY_DWELL_MS);
+    render(false);
+    render(true);
+    await wait(10 * ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-arms after a probe that learned nothing, while visible", async () => {
+    activity$.mockReturnValueOnce(EMPTY).mockReturnValueOnce(NEVER as Observable<number>);
+    render(true);
+    await wait(ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(1);
+    expect(shown).toBeUndefined();
+    // The service holds the retry back by its own backoff; the hook just stays subscribed.
+    await wait(ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(2);
+    await wait(10 * ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a pending retry when the card scrolls away", async () => {
+    let unsubscribed = 0;
+    const waiting = new Observable<number>(() => () => { unsubscribed++; });
+    activity$.mockReturnValueOnce(EMPTY).mockReturnValueOnce(waiting);
+    render(true);
+    await wait(ACTIVITY_DWELL_MS);
+    await wait(ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(2);
+    render(false);
+    expect(unsubscribed).toBe(1);
+  });
+});
+
+describe("useInView", () => {
+  type Callback = (entries: Partial<IntersectionObserverEntry>[]) => void;
+  const instances: { callback: Callback; observed: Set<Element> }[] = [];
+  class FakeObserver {
+    observed = new Set<Element>();
+    callback: Callback;
+    constructor(callback: Callback) {
+      this.callback = callback;
+      instances.push(this);
+    }
+    observe(element: Element) { this.observed.add(element); }
+    unobserve(element: Element) { this.observed.delete(element); }
+    disconnect() { this.observed.clear(); }
+  }
+  const seen: Record<string, boolean> = {};
+
+  function Watched({ id }: { id: string }) {
+    const ref = useRef<HTMLDivElement>(null);
+    seen[id] = useInView(ref);
+    return createElement("div", { ref, id });
+  }
+
+  beforeEach(() => {
+    instances.length = 0;
+    vi.stubGlobal("IntersectionObserver", FakeObserver);
+    resetInViewObserver();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetInViewObserver();
+  });
+
+  it("shares one observer and routes each entry to its own element", () => {
+    act(() => root.render(createElement("div", null, createElement(Watched, { id: "a" }), createElement(Watched, { id: "b" }))));
+    expect(instances).toHaveLength(1);
+    const [observer] = instances;
+    expect(observer.observed.size).toBe(2);
+    const a = container.querySelector("#a")!;
+    const b = container.querySelector("#b")!;
+    act(() => observer.callback([{ target: a, isIntersecting: true }]));
+    expect(seen).toEqual({ a: true, b: false });
+    act(() => observer.callback([{ target: b, isIntersecting: true }, { target: a, isIntersecting: false }]));
+    expect(seen).toEqual({ a: false, b: true });
+  });
+
+  it("stops observing an unmounted element", () => {
+    act(() => root.render(createElement(Watched, { id: "a" })));
+    const [observer] = instances;
+    act(() => root.render(createElement("div")));
+    expect(observer.observed.size).toBe(0);
   });
 });

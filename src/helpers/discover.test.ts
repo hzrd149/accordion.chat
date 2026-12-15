@@ -335,42 +335,52 @@ describe("activityBatches and activityByCommunity", () => {
   const relaysX = ["wss://b.example", "wss://a.example"];
   const target = (cid: string, relays = relaysX, authors = [`${cid}-pk`]): ActivityTarget => ({ cid, relays, authors });
 
-  it("emits one until/limit:1 filter per community", () => {
-    expect(activityBatches([target("c1")], now)).toEqual([
-      {
-        relays: ["wss://a.example/", "wss://b.example/"],
+  it("emits one until/limit:1 filter per community on each of its relays", () => {
+    expect(activityBatches([target("c1")], now)).toEqual(
+      ["wss://a.example/", "wss://b.example/"].map((relay) => ({
+        relay,
         cids: ["c1"],
         filters: [{ kinds: [1059], authors: ["c1-pk"], until: now, limit: 1 }],
-      },
-    ]);
+      })),
+    );
   });
 
-  it("chunks to 16 filters per REQ", () => {
-    const targets = Array.from({ length: 33 }, (_, i) => target(`c${i}`));
-    expect(activityBatches(targets, now).map((b) => b.filters.length)).toEqual([16, 16, 1]);
+  it("chunks to 10 filters per REQ", () => {
+    const targets = Array.from({ length: 23 }, (_, i) => target(`c${i}`, ["wss://a.example"]));
+    expect(activityBatches(targets, now).map((b) => b.filters.length)).toEqual([10, 10, 3]);
   });
 
-  it("groups by relay set regardless of order", () => {
+  it("groups per relay, so overlapping relay sets share REQs", () => {
     const batches = activityBatches(
-      [target("c1"), target("c2", ["wss://z.example"]), target("c3", [...relaysX].reverse()), target("c4", [])],
+      [
+        target("c1", ["wss://a.example", "wss://b.example"]),
+        target("c2", ["wss://b.example", "wss://c.example"]),
+        target("c3", ["wss://c.example"]),
+        target("c4", []),
+      ],
       now,
     );
-    expect(batches.map((b) => b.cids)).toEqual([["c1", "c3"], ["c2"]]);
+    expect(Object.fromEntries(batches.map((b) => [b.relay, b.cids]))).toEqual({
+      "wss://a.example/": ["c1"],
+      "wss://b.example/": ["c1", "c2"],
+      "wss://c.example/": ["c2", "c3"],
+    });
   });
 
-  it("normalises relay URLs before grouping", () => {
+  it("normalises and deduplicates relay URLs", () => {
     const batches = activityBatches(
       [target("c1"), target("c2", ["wss://A.example/", "wss://b.example", "wss://b.example/", ""])],
       now,
     );
-    expect(batches).toHaveLength(1);
-    expect(batches[0].relays).toEqual(["wss://a.example/", "wss://b.example/"]);
-    expect(batches[0].cids).toEqual(["c1", "c2"]);
+    expect(batches.map((b) => [b.relay, b.cids])).toEqual([
+      ["wss://a.example/", ["c1", "c2"]],
+      ["wss://b.example/", ["c1", "c2"]],
+    ]);
   });
 
   it("drops a repeated cid", () => {
     const batches = activityBatches([target("c1"), target("c1", relaysX, ["other"]), target("c2")], now);
-    expect(batches.map((b) => b.cids)).toEqual([["c1", "c2"]]);
+    expect(batches.map((b) => b.cids)).toEqual([["c1", "c2"], ["c1", "c2"]]);
     expect(batches[0].filters.map((f) => f.authors)).toEqual([["c1-pk"], ["c2-pk"]]);
   });
 

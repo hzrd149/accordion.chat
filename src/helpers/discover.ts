@@ -30,8 +30,8 @@ const DELETION_KIND = 5;
 /** Gift wrap kind: every Concord plane publishes these from its stream address. */
 const WRAP_KIND = 1059;
 
-/** Most filters a single REQ carries for activity probes. */
-export const ACTIVITY_FILTERS_PER_REQ = 16;
+/** Most filters a single REQ carries for activity probes; some relays (e.g. nostream) cap filters per REQ. */
+export const ACTIVITY_FILTERS_PER_REQ = 10;
 
 /** The deepest follow distance Network mode shows: you (0), follows (1), their follows (2). */
 export const NETWORK_MAX_DISTANCE = 2;
@@ -306,37 +306,40 @@ export interface ActivityTarget {
   authors: readonly string[];
 }
 
-/** One REQ: up to {@link ACTIVITY_FILTERS_PER_REQ} last-wrap filters on one relay set. */
+/** One REQ: up to {@link ACTIVITY_FILTERS_PER_REQ} last-wrap filters on one relay. */
 export interface ActivityBatch {
-  relays: string[];
+  relay: string;
   cids: string[];
   filters: Filter[];
 }
 
 /**
- * Group activity probes by normalised relay set and chunk them into REQs. Each
- * community gets one `{ kinds: [1059], authors, until: now, limit: 1 }` filter;
- * targets without relays or authors are skipped, and a repeated cid keeps only
+ * Group activity probes per relay and chunk them into REQs. Each community gets
+ * one `{ kinds: [1059], authors, until: now, limit: 1 }` filter on each of its
+ * (normalised) relays, so communities sharing any relay share its REQs; the
+ * caller takes the newest answer across relays ({@link activityByCommunity}).
+ * Targets without relays or authors are skipped, and a repeated cid keeps only
  * its first probeable target.
  */
 export function activityBatches(targets: readonly ActivityTarget[], now: number): ActivityBatch[] {
-  const groups = new Map<string, { relays: string[]; targets: ActivityTarget[] }>();
+  const groups = new Map<string, ActivityTarget[]>();
   const seen = new Set<string>();
   for (const target of targets) {
     if (seen.has(target.cid)) continue;
     const relays = normalizedRelays(target.relays);
     if (relays.length === 0 || target.authors.length === 0) continue;
     seen.add(target.cid);
-    const key = relays.join(" ");
-    const group = groups.get(key) ?? { relays, targets: [] };
-    group.targets.push(target);
-    groups.set(key, group);
+    for (const relay of relays) {
+      const group = groups.get(relay) ?? [];
+      group.push(target);
+      groups.set(relay, group);
+    }
   }
   const batches: ActivityBatch[] = [];
-  for (const { relays, targets: grouped } of groups.values()) {
+  for (const [relay, grouped] of groups) {
     for (const part of chunk(grouped, ACTIVITY_FILTERS_PER_REQ)) {
       batches.push({
-        relays,
+        relay,
         cids: part.map((t) => t.cid),
         filters: part.map((t) => ({ kinds: [WRAP_KIND], authors: [...new Set(t.authors)], until: now, limit: 1 })),
       });

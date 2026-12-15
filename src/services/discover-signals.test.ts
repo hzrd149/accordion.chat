@@ -9,7 +9,7 @@ const store = vi.hoisted(() => ({ add: vi.fn(), insert: vi.fn(), update: vi.fn()
 const sharedPool = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock("../nostr", () => ({ pool: sharedPool, eventStore: store }));
 
-const { activity$: sharedActivity$, activityRelays, createDiscoverSignals, ACTIVITY_BATCH_MS, ACTIVITY_TTL_MS } =
+const { activity$: sharedActivity$, activityRelays, createDiscoverSignals, ACTIVITY_BATCH_MS, ACTIVITY_RETRY_MS, ACTIVITY_TTL_MS } =
   await import("./discover-signals");
 type SignalCard = import("./discover-signals").SignalCard;
 type Activity = import("./discover-signals").Activity;
@@ -76,19 +76,52 @@ describe("activityRelays", () => {
 });
 
 describe("createDiscoverSignals", () => {
-  it("batches probes for one window, grouped by relay set, 16 filters per REQ", async () => {
+  it("batches probes for one window, per relay, 10 filters per REQ", async () => {
     const pool = fakePool();
     const signals = createDiscoverSignals({ pool, now: () => NOW });
-    for (let i = 0; i < 18; i++) watch(signals.activity$(fix(card([RELAY_A]))));
-    watch(signals.activity$(fix(card([RELAY_B]))));
+    for (let i = 0; i < 12; i++) watch(signals.activity$(fix(card([RELAY_A]))));
+    watch(signals.activity$(fix(card([RELAY_A, RELAY_B]))));
     await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS - 1);
     expect(pool.calls).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
     expect(pool.calls.map((c) => [c.relays.join(), c.filters.length]).sort()).toEqual([
-      [RELAY_A, 16], [RELAY_A, 2], [RELAY_B, 1],
+      [RELAY_A, 10], [RELAY_A, 3], [RELAY_B, 1],
     ]);
     for (const { filters } of pool.calls)
       for (const f of filters) expect(f).toMatchObject({ kinds: [1059], until: NOW, limit: 1 });
+  });
+
+  it("takes the newest wrap across a community's relays", async () => {
+    const one = fix(card([RELAY_A, RELAY_B]));
+    const [guestbook, control] = streamAuthors(one.bundle);
+    const byRelay: Record<string, NostrEvent[]> = { [RELAY_A]: [wrap(guestbook, NOW - 900)], [RELAY_B]: [wrap(control, NOW - 30)] };
+    const pools = Object.fromEntries(Object.entries(byRelay).map(([relay, events]) => [relay, fakePool(events)]));
+    const calls: string[] = [];
+    const pool = {
+      request: (relays: string[], filters: Filter[], opts: { timeout: number; eventStore: null }) => {
+        calls.push(relays.join());
+        return pools[relays[0]].request(relays, filters, opts);
+      },
+    };
+    const signals = createDiscoverSignals({ pool, now: () => NOW });
+    const state = watch(signals.activity$(one));
+    await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
+    expect(calls.sort()).toEqual([RELAY_A, RELAY_B]);
+    expect(state.seen).toEqual([NOW - 30]);
+  });
+
+  it("reports null when one relay fails and another answers with nothing", async () => {
+    const one = fix(card([RELAY_A, RELAY_B]));
+    const ok = fakePool();
+    const down = fakePool([], true);
+    const pool = {
+      request: (relays: string[], filters: Filter[], opts: { timeout: number; eventStore: null }) =>
+        (relays[0] === RELAY_A ? down : ok).request(relays, filters, opts),
+    };
+    const signals = createDiscoverSignals({ pool, now: () => NOW });
+    const state = watch(signals.activity$(one));
+    await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
+    expect(state.seen).toEqual([null]);
   });
 
   it("reports the newest wrap across the stream addresses, null when none", async () => {
@@ -156,7 +189,7 @@ describe("createDiscoverSignals", () => {
     expect(pool.calls[0].filters).toHaveLength(1);
   });
 
-  it("leaves a failed probe unknown and uncached", async () => {
+  it("leaves a failed probe unknown and uncached, and retries only after a doubling backoff", async () => {
     const pool = fakePool([], true);
     const signals = createDiscoverSignals({ pool, now: () => NOW });
     const one = fix(card());
@@ -164,9 +197,61 @@ describe("createDiscoverSignals", () => {
     await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
     expect(state.seen).toEqual([]);
     expect(state.done).toBe(true);
+    expect(pool.calls).toHaveLength(1);
+
+    // Re-subscribing at once waits out the backoff instead of asking again.
+    const retry = watch(signals.activity$(one));
+    await vi.advanceTimersByTimeAsync(ACTIVITY_RETRY_MS - 1);
+    expect(pool.calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1 + ACTIVITY_BATCH_MS);
+    expect(pool.calls).toHaveLength(2);
+    expect(retry.done).toBe(true);
+
+    // The second failure doubles the wait.
+    watch(signals.activity$(one));
+    await vi.advanceTimersByTimeAsync(2 * ACTIVITY_RETRY_MS - 1);
+    expect(pool.calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1 + ACTIVITY_BATCH_MS);
+    expect(pool.calls).toHaveLength(3);
+  });
+
+  it("asks nothing when a subscriber waiting out the backoff leaves", async () => {
+    const pool = fakePool([], true);
+    const signals = createDiscoverSignals({ pool, now: () => NOW });
+    const one = fix(card());
     watch(signals.activity$(one));
     await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
-    expect(pool.calls).toHaveLength(2);
+    signals.activity$(one).subscribe().unsubscribe();
+    await vi.advanceTimersByTimeAsync(10 * ACTIVITY_RETRY_MS);
+    expect(pool.calls).toHaveLength(1);
+  });
+
+  it("clears the backoff once a probe answers", async () => {
+    let fail = true;
+    const one = fix(card());
+    const inner = fakePool([wrap(streamAuthors(one.bundle)[0], NOW - 5)]);
+    const down = fakePool([], true);
+    let calls = 0;
+    const pool = {
+      request: (relays: string[], filters: Filter[], opts: { timeout: number; eventStore: null }) => {
+        calls++;
+        return (fail ? down : inner).request(relays, filters, opts);
+      },
+    };
+    let clock = 0;
+    const signals = createDiscoverSignals({ pool, now: () => NOW, clock: () => clock, ttlMs: 1 });
+    watch(signals.activity$(one));
+    await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
+    fail = false;
+    clock = ACTIVITY_RETRY_MS;
+    const ok = watch(signals.activity$(one));
+    await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
+    expect(ok.seen).toEqual([NOW - 5]);
+    // Expired by the 1 ms TTL, and no backoff left: probes at once.
+    clock += 10;
+    watch(signals.activity$(one));
+    await vi.advanceTimersByTimeAsync(ACTIVITY_BATCH_MS);
+    expect(calls).toBe(3);
   });
 });
 
