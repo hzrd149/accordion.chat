@@ -1,12 +1,15 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router";
-import { AtSign, Hash, Inbox, Loader2, Lock, LogOut, Maximize2, Menu, MessageSquare, MessagesSquare, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
+import { AtSign, CheckCheck, Hash, Inbox, Loader2, Lock, LogIn, LogOut, Maximize2, Menu, MessageSquare, MessagesSquare, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
 import { usePreview, usePreviews } from "../hooks/use-preview";
 import { closePreview, joinPreview } from "../services/community-preview";
 import type { CommunityPreview } from "../services/community-preview";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { logoutAccount, logouts$ } from "../services/logout";
 import { ConcordBoundary } from "../components/ConcordBoundary";
+import { ContextMenu, ContextMenuItem } from "../components/ContextMenu";
+import { useContextMenu } from "../hooks/use-context-menu";
+import { toastError } from "../services/toasts";
 import { CallProvider } from "../components/voice/CallProvider";
 import { useCall } from "../components/voice/call-context";
 import { useConcord } from "../hooks/use-concord";
@@ -15,7 +18,7 @@ import { useCommunity } from "../hooks/use-community";
 import { useCommunityUserNames } from "../hooks/use-user-search";
 import { useInvites } from "../hooks/use-invites";
 import { unreadLabel, useCommunityUnread } from "../chat/useUnread";
-import type { ChannelUnread } from "@applesauce/concord";
+import type { ChannelUnread, ConcordCommunity } from "@applesauce/concord";
 import { useMentions } from "../chat/useMentions";
 import { Login } from "./Login";
 import { CreateChannelModal, CreateCommunityModal, JoinModal, Modal, describeJoinError } from "../components/modals";
@@ -269,8 +272,9 @@ function Shell() {
     if (selectedCid && selectedChannel) setLastChannel(pubkey, selectedCid, selectedChannel);
   }, [pubkey, selectedCid, selectedChannel]);
   useEffect(() => {
-    if (defaultDestination) navigate(defaultDestination, { replace: true });
-  }, [defaultDestination, navigate]);
+    // An open modal (e.g. the rail menu's invite) survives landing on the default channel.
+    if (defaultDestination) navigate(modal ? `${defaultDestination}?modal=${modal}` : defaultDestination, { replace: true });
+  }, [defaultDestination, navigate, modal]);
 
   return (
     <div className="flex h-screen overflow-hidden max-md:h-[100dvh]">
@@ -293,6 +297,10 @@ function Shell() {
               navigate(`/c/${cid}`);
               setNavOpen(false);
             }}
+            onJoined={(cid) => navigate(`/c/${cid}`)}
+            onClosed={(cid) => {
+              if (cid === selectedCid) navigate("/");
+            }}
           />
         ))}
         {communityIds.map((cid) => (
@@ -302,6 +310,14 @@ function Shell() {
             active={cid === selectedCid}
             onClick={() => {
               navigate(`/c/${cid}`);
+              setNavOpen(false);
+            }}
+            onInvite={() => {
+              navigate(`/c/${cid}?modal=invite`);
+              setNavOpen(false);
+            }}
+            onSettings={() => {
+              navigate(`/c/${cid}/settings`);
               setNavOpen(false);
             }}
           />
@@ -594,34 +610,78 @@ function MobileNavButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-function RailIcon({ cid, active, onClick }: { cid: string; active: boolean; onClick: () => void }) {
+function RailIcon({ cid, active, onClick, onInvite, onSettings }: {
+  cid: string;
+  active: boolean;
+  onClick: () => void;
+  onInvite: () => void;
+  onSettings: () => void;
+}) {
   const community = useCommunity(cid);
   const metadata = use$(community?.metadata$);
   const name = metadata?.name ?? community?.material.name ?? "";
   const iconUrl = useDecryptedImage(community, "icon");
+  const menu = useContextMenu();
   return (
     <div className="relative w-12 h-12 shrink-0">
       <button
-        className={`w-full h-full relative overflow-hidden flex items-center justify-center font-semibold text-base-content text-lg bg-base-200 transition-all hover:rounded-2xl hover:bg-primary hover:text-primary-content ${
+        {...menu.triggerProps}
+        className={`w-full h-full relative overflow-hidden flex items-center justify-center font-semibold text-base-content text-lg bg-base-200 transition-all select-none [-webkit-touch-callout:none] hover:rounded-2xl hover:bg-primary hover:text-primary-content ${
           active
             ? "rounded-2xl before:content-[''] before:absolute before:-left-4 before:w-2 before:h-10 before:rounded-r before:bg-base-content"
             : "rounded-3xl"
         }`}
         title={name}
+        aria-haspopup="menu"
         onClick={onClick}
       >
-        {iconUrl ? <img className="w-full h-full object-cover" src={iconUrl} alt="" /> : name.slice(0, 2).toUpperCase()}
+        {iconUrl ? <img className="w-full h-full object-cover pointer-events-none" src={iconUrl} alt="" draggable={false} /> : name.slice(0, 2).toUpperCase()}
       </button>
       <CommunityStatusDot cid={cid} />
+      {menu.anchor && community && (
+        <ContextMenu anchor={menu.anchor} label={name} triggerRef={menu.triggerRef} onClose={menu.close}>
+          <CommunityMenuItems community={community} onInvite={onInvite} onSettings={onSettings} />
+        </ContextMenu>
+      )}
     </div>
   );
 }
 
+/** A joined community's rail actions. */
+function CommunityMenuItems({ community, onInvite, onSettings }: {
+  community: ConcordCommunity;
+  onInvite: () => void;
+  onSettings: () => void;
+}) {
+  const unread = useCommunityUnread(community);
+  const dissolved = use$(community.dissolved$) ?? false;
+  const canInvite = use$(() => community.can$(PERM.CREATE_INVITE), [community]) ?? false;
+  const hasUnread = !!unread && [...unread.channels.values()].some((channel) =>
+    channel.messages.count > 0 || channel.mentions.count > 0 || channel.threadReplies.count > 0);
+  return (
+    <>
+      {hasUnread && (
+        <ContextMenuItem onSelect={() => {
+          community.markAllRead(unread).catch((error: unknown) => toastError(error, "Could not mark as read"));
+        }}>
+          <CheckCheck size={18} aria-hidden="true" /> Mark as read
+        </ContextMenuItem>
+      )}
+      {canInvite && !dissolved && (
+        <ContextMenuItem onSelect={onInvite}><UserPlus size={18} aria-hidden="true" /> Invite people</ContextMenuItem>
+      )}
+      <ContextMenuItem onSelect={onSettings}><Settings size={18} aria-hidden="true" /> Settings</ContextMenuItem>
+    </>
+  );
+}
+
 /** A community being previewed, set apart from joined ones by a dashed outline. */
-function PreviewRailIcon({ preview, selectedCid, onOpen }: {
+function PreviewRailIcon({ preview, selectedCid, onOpen, onJoined, onClosed }: {
   preview: CommunityPreview;
   selectedCid: string | null;
   onOpen: (cid: string) => void;
+  onJoined: (cid: string) => void;
+  onClosed: (cid: string) => void;
 }) {
   const community = preview.community;
   const metadata = use$(community.metadata$);
@@ -629,19 +689,37 @@ function PreviewRailIcon({ preview, selectedCid, onOpen }: {
   const cid = community.communityId;
   const name = metadata?.name ?? preview.bundle.name;
   const active = cid === selectedCid;
+  const menu = useContextMenu();
   return (
     <div className="relative w-12 h-12 shrink-0">
       <button
-        className={`w-full h-full relative overflow-hidden flex items-center justify-center font-semibold text-base-content text-lg bg-base-200 border-2 border-dashed border-base-content/40 transition-all hover:rounded-2xl ${
+        {...menu.triggerProps}
+        className={`w-full h-full relative overflow-hidden flex items-center justify-center font-semibold text-base-content text-lg bg-base-200 border-2 border-dashed border-base-content/40 transition-all select-none [-webkit-touch-callout:none] hover:rounded-2xl ${
           active
             ? "rounded-2xl before:content-[''] before:absolute before:-left-4 before:w-2 before:h-10 before:rounded-r before:bg-base-content"
             : "rounded-3xl"
         }`}
         title={`Preview: ${name}`}
+        aria-haspopup="menu"
         onClick={() => onOpen(cid)}
       >
-        {iconUrl ? <img className="w-full h-full object-cover" src={iconUrl} alt="" /> : name.slice(0, 2).toUpperCase()}
+        {iconUrl ? <img className="w-full h-full object-cover pointer-events-none" src={iconUrl} alt="" draggable={false} /> : name.slice(0, 2).toUpperCase()}
       </button>
+      {menu.anchor && (
+        <ContextMenu anchor={menu.anchor} label={name} triggerRef={menu.triggerRef} onClose={menu.close}>
+          <ContextMenuItem onSelect={() => {
+            joinPreview(cid).then(onJoined, (error: unknown) => toastError(describeJoinError(error, undefined)));
+          }}>
+            <LogIn size={18} aria-hidden="true" /> Join
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={() => {
+            closePreview(cid);
+            onClosed(cid);
+          }}>
+            <X size={18} aria-hidden="true" /> Close preview
+          </ContextMenuItem>
+        </ContextMenu>
+      )}
     </div>
   );
 }
