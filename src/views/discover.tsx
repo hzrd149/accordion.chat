@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
@@ -6,10 +6,11 @@ import { Compass, Search } from "lucide-react";
 import { useDiscover } from "../hooks/use-discover";
 import { useDiscoverGlobalAck } from "../hooks/use-discover-global-ack";
 import { useAutoPage } from "../hooks/use-auto-page";
+import { useCardActivity, useInView } from "../hooks/use-card-activity";
 import { getDiscoverGlobalAck, setDiscoverGlobalAck } from "../services/discover-prefs";
 import type { DiscoverCard, DiscoverScope } from "../services/discover";
 import { ensureSocialGraph, isInNetwork, socialGraph$, socialGraphStatus$ } from "../services/social-graph";
-import { filterDiscoverCards, localInviteLink, outsideNetworkGraph } from "../helpers/discover";
+import { filterDiscoverCards, formatAge, localInviteLink, outsideNetworkGraph } from "../helpers/discover";
 import { ConfirmModal, JoinModal } from "../components/modals";
 import { CommunityInitials } from "../components/InviteCard";
 import { UserAvatar, UserName } from "../components/User";
@@ -177,8 +178,11 @@ const DiscoverCardButton = memo(function DiscoverCardButton({ card, outside, onO
   onOpen: (card: DiscoverCard) => void;
 }) {
   const { bundle, sharer, joined } = card;
+  const ref = useRef<HTMLButtonElement>(null);
+  const activity = useCardActivity(card, useInView(ref));
   return (
     <button
+      ref={ref}
       type="button"
       className={`${CARD_FRAME} cursor-pointer transition-colors hover:border-primary focus-visible:outline-2 focus-visible:outline-primary`}
       onClick={() => onOpen(card)}
@@ -198,16 +202,27 @@ const DiscoverCardButton = memo(function DiscoverCardButton({ card, outside, onO
       {bundle.description && (
         <p className="text-sm text-base-content/80 line-clamp-3 break-words w-full">{bundle.description}</p>
       )}
-      {/* Exceptions only; activity and channel-count signals join this row later. */}
-      {(joined || outside) && (
+      {/* Badges flag exceptions; signals are quiet text, hidden until known. The channel count joins later. */}
+      {(joined || outside || typeof activity === "number") && (
         <div className="mt-auto flex flex-wrap items-center gap-2 text-xs">
           {joined && <span className="badge badge-soft badge-success">Joined</span>}
           {outside && <span className="badge badge-soft badge-warning">Outside your network</span>}
+          {typeof activity === "number" && <ActiveAgo at={activity} />}
         </div>
       )}
     </button>
   );
 });
+
+function ActiveAgo({ at }: { at: number }) {
+  // Mounted once the probe answers, so this is read just after it.
+  const [now] = useState(() => Math.floor(Date.now() / 1000));
+  return (
+    <span className="text-base-content/60" title={new Date(at * 1000).toLocaleString()}>
+      Active {formatAge(Math.max(0, now - at))} ago
+    </span>
+  );
+}
 
 function DiscoverCardSkeleton() {
   return (

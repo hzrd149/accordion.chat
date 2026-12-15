@@ -385,6 +385,13 @@ export function activityByCommunity(
   return newest;
 }
 
+/** A compact age for card signals: `5m`, `3h`, `12d`. Under a minute reads as `1m`. */
+export function formatAge(seconds: number): string {
+  if (seconds < 3_600) return `${Math.max(1, Math.floor(seconds / 60))}m`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h`;
+  return `${Math.floor(seconds / 86_400)}d`;
+}
+
 /** Split `list` into runs of at most `size`. */
 export function chunk<T>(list: readonly T[], size: number): T[][] {
   if (!(size >= 1)) throw new RangeError("chunk size must be at least 1");

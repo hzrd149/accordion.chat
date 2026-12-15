@@ -24,6 +24,7 @@ import {
   extractInviteLink,
   filterDiscoverCards,
   foldListings,
+  formatAge,
   inNetwork,
   listingAuthorized,
   listingFromEvent,
@@ -420,6 +421,16 @@ describe("streamAuthors", () => {
 
   it("yields nothing for an unreadable root", () => {
     expect(streamAuthors({ ...bundle, community_root: "xyz" })).toEqual([]);
+  });
+});
+
+describe("formatAge", () => {
+  it("floors to minutes, hours or days", () => {
+    expect(formatAge(0)).toBe("1m");
+    expect(formatAge(59 * 60 + 59)).toBe("59m");
+    expect(formatAge(3_600)).toBe("1h");
+    expect(formatAge(23 * 3_600 + 3_599)).toBe("23h");
+    expect(formatAge(86_400 * 45 + 5)).toBe("45d");
   });
 });
 
