@@ -17,7 +17,10 @@ vi.mock("./concord", () => ({ concordClient$: NEVER }));
 vi.mock("./concord-media", () => ({ retireLegacyImageCache: async () => {} }));
 vi.mock("./sqlite/maintenance", () => ({ eraseSqliteEnvelopes: async () => {} }));
 
-const { createDiscoverService, INITIAL_SPAN, MAX_SPAN, AUTHORS_PER_FILTER, closeAuthors, deletionFilters, listingFilters } =
+const {
+  createDiscoverService, INITIAL_SPAN, MAX_SPAN, AUTHORS_PER_FILTER, DISPLAY_STEP, MAX_PAGES_PER_WINDOW, closeAuthors,
+  deletionFilters, listingFilters,
+} =
   await import("./discover");
 type DiscoverDeps = import("./discover").DiscoverDeps;
 type DiscoverFeedState = import("./discover").DiscoverFeedState;
@@ -39,29 +42,38 @@ const bundle = (cid: string, owner: string, extra: Partial<InviteBundle> = {}) =
   ({ community_id: cid, owner, root_epoch: 1, creator_npub: undefined, ...extra }) as unknown as InviteBundle;
 const ready = (b: InviteBundle, expired = false): BundleState => ({ status: "ready", bundle: b, expired });
 
-/** A relay that answers each filter newest first, honouring since/until/limit. */
-function fakePool(events: NostrEvent[]) {
+type Behaviour = "ok" | "error" | "silent";
+
+/** A relay that answers each filter newest first, honouring since/until/limit. `behave` can fail a request. */
+function fakePool(events: NostrEvent[], behave: (relays: string[], filters: Filter[], n: number) => Behaviour = () => "ok") {
   const requests: Filter[][] = [];
   let open = 0;
   return {
     events,
     requests,
     get open() { return open; },
-    request: (_relays: string[], filters: Filter[]) => new Observable<NostrEvent>((sub) => {
+    request: (relays: string[], filters: Filter[]) => new Observable<NostrEvent>((sub) => {
       requests.push(filters);
+      const behaviour = behave(relays, filters, requests.length);
       open++;
       const timer = setTimeout(() => {
-        const out = new Map<string, NostrEvent>();
-        for (const f of filters) {
-          const matched = events.filter((e) => matchFilter(f, e)).sort((a, b) => b.created_at - a.created_at);
-          for (const e of matched.slice(0, f.limit ?? Infinity)) out.set(e.id, e);
-        }
-        for (const e of out.values()) sub.next(e);
+        if (behaviour === "silent") return;
+        if (behaviour === "error") return sub.error(new Error("relay down"));
+        for (const e of answer(events, filters)) sub.next(e);
         sub.complete();
       }, 1);
       return () => { clearTimeout(timer); open--; };
     }),
   };
+}
+
+function answer(events: NostrEvent[], filters: Filter[]) {
+  const out = new Map<string, NostrEvent>();
+  for (const f of filters) {
+    const matched = events.filter((e) => matchFilter(f, e)).sort((a, b) => b.created_at - a.created_at);
+    for (const e of matched.slice(0, f.limit ?? Infinity)) out.set(e.id, e);
+  }
+  return [...out.values()];
 }
 
 function view(root: string, distances: Record<string, number>, muted: string[] = []): SocialGraphView {
@@ -84,30 +96,39 @@ interface Setup {
   viewer?: string;
   graph?: SocialGraphView;
   graphState?: "idle" | "restoring" | "loading" | "ready" | "error";
+  relays?: string[];
+  behave?: (relays: string[], filters: Filter[], n: number) => Behaviour;
+  cache?: NostrEvent[];
+  deps?: Partial<DiscoverDeps>;
 }
 
 function setup(opts: Setup = {}) {
-  const pool = fakePool(opts.events ?? []);
+  const pool = fakePool(opts.events ?? [], opts.behave);
   const store = new EventStore();
   store.verifyEvent = () => true;
   const active$ = new BehaviorSubject<string | undefined>(opts.viewer ?? pk());
   const graph$ = new BehaviorSubject<SocialGraphView | undefined>(opts.graph);
-  const graphStatus$ = new BehaviorSubject<{ state: "idle" | "restoring" | "loading" | "ready" | "error" }>(
+  const graphStatus$ = new BehaviorSubject<{ state: "idle" | "restoring" | "loading" | "ready" | "error"; error?: string }>(
     { state: opts.graphState ?? (opts.graph ? "ready" : "loading") });
   const joined$ = new BehaviorSubject<ReadonlySet<string>>(new Set());
-  const ensureSocialGraph = vi.fn(async () => {});
+  const ensureSocialGraph = vi.fn(async (_pubkey: string) => {});
   const resolveBundle = vi.fn((link: string) => {
     const state = opts.bundles?.[link];
     if (!state) return of<BundleState[]>({ status: "loading" }, { status: "missing" });
     return state instanceof Observable ? state : of<BundleState[]>({ status: "loading" }, state);
   });
+  const cacheRequests: Filter[][] = [];
+  const cache = opts.cache && (async (filters: Filter[]) => {
+    cacheRequests.push(filters);
+    return answer(opts.cache!, filters);
+  });
   const deps: DiscoverDeps = {
-    pool, eventStore: store, activePubkey$: active$, relays$: () => of([RELAY]),
+    pool, eventStore: store, cache, activePubkey$: active$, relays$: () => of(opts.relays ?? [RELAY]),
     socialGraph$: graph$, socialGraphStatus$: graphStatus$, ensureSocialGraph, resolveBundle,
-    joined$, now, batchMs: 5, keepAliveMs: 0,
+    joined$, now, batchMs: 5, keepAliveMs: 0, ...opts.deps,
   };
   const service = createDiscoverService(deps);
-  return { pool, store, active$, graph$, graphStatus$, joined$, ensureSocialGraph, resolveBundle, service };
+  return { pool, store, active$, graph$, graphStatus$, joined$, ensureSocialGraph, resolveBundle, service, cacheRequests };
 }
 
 const subs: Subscription[] = [];
@@ -372,5 +393,228 @@ describe("Discover feed: joined flag and lifecycle", () => {
     const switched = await until(feed.state$, (s) => !s.loading);
     expect(switched.cards).toEqual([]);
     expect(ensureSocialGraph).toHaveBeenLastCalledWith(second);
+  });
+});
+
+const link = () => buildInviteLink("https://x.example", pk(), newInviteToken(), STOCK_RELAYS);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Every state the feed emits from now on. */
+function record(state$: Observable<DiscoverFeedState>) {
+  const states: DiscoverFeedState[] = [];
+  subs.push(state$.subscribe((s) => states.push(s)));
+  return states;
+}
+
+describe("Discover feed: relay failures", () => {
+  it("settles once with a failing relay and stays settled while it retries", async () => {
+    const owner = pk(), good = link();
+    let dead = 0;
+    const { service } = setup({
+      relays: [RELAY, "wss://dead.test/"],
+      events: [listing(owner, good)],
+      bundles: { [good]: ready(bundle("1".repeat(64), owner)) },
+      behave: (relays, filters) => {
+        if (!relays.includes("wss://dead.test/")) return "ok";
+        if (filters.some((f) => f.kinds?.includes(3314))) dead++;
+        return "error";
+      },
+      deps: { relayRetryMs: 10 },
+    });
+    const feed = service.createDiscoverFeed("global");
+    await until(feed.state$, (s) => settled(s) && s.cards.length === 1);
+    const after = record(feed.state$);
+    const retried = dead + 2;
+    // The dead relay is retried with backoff (10, 20, 40 ms...).
+    for (let i = 0; i < 100 && dead < retried; i++) await sleep(10);
+    await sleep(20);
+    expect(dead).toBeGreaterThanOrEqual(retried);
+    expect(after.every((s) => !s.loading && s.cards.length === 1)).toBe(true);
+  });
+
+  it("with every relay failing, settles, widens to exhausted and never flickers back", async () => {
+    const { service, pool } = setup({
+      relays: [RELAY, "wss://dead.test/"], behave: () => "error", deps: { relayRetryMs: 10 },
+    });
+    const feed = service.createDiscoverFeed("global");
+    const first = await until(feed.state$, (s) => !s.loading);
+    expect(first.exhausted).toBe(false);
+    feed.loadOlder();
+    await until(feed.state$, (s) => s.exhausted);
+    const after = record(feed.state$);
+    const before = pool.requests.length;
+    await sleep(200);
+    expect(pool.requests.length).toBeGreaterThan(before);
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.every((s) => s.exhausted && !s.loading)).toBe(true);
+  });
+});
+
+describe("Discover feed: deletion recovery", () => {
+  it("applies a deletion found only in the cache", async () => {
+    const owner = pk(), gone = link();
+    const goneListing = listing(owner, gone);
+    const { service, cacheRequests } = setup({
+      events: [goneListing],
+      cache: [deletion(owner, [goneListing.id])],
+      bundles: { [gone]: ready(bundle("2".repeat(64), owner)) },
+    });
+    const feed = service.createDiscoverFeed("global");
+    await until(feed.state$, (s) => settled(s) && cacheRequests.some((f) => f.some((x) => x.kinds?.includes(5))));
+    const state = await quiet(feed.state$);
+    expect(state.cards).toEqual([]);
+  });
+
+  it("retries a failed deletion lookup", async () => {
+    const owner = pk(), gone = link();
+    const goneListing = listing(owner, gone);
+    let deletionLookups = 0;
+    const { service } = setup({
+      events: [goneListing, deletion(owner, [goneListing.id])],
+      bundles: { [gone]: ready(bundle("2".repeat(64), owner)) },
+      behave: (_relays, filters) => (filters.some((f) => f.kinds?.includes(5)) && ++deletionLookups === 1 ? "error" : "ok"),
+      deps: { deletionRetryMs: [20] },
+    });
+    const feed = service.createDiscoverFeed("global");
+    await until(feed.state$, (s) => s.cards.length === 1);
+    const state = await until(feed.state$, (s) => settled(s) && s.cards.length === 0);
+    expect(state.cards).toEqual([]);
+    expect(deletionLookups).toBe(2);
+  });
+});
+
+describe("Discover feed: bundle recovery and expiry", () => {
+  it("resolves a missing bundle again after the backoff", async () => {
+    const owner = pk(), late = link();
+    const resolutions: BundleState[] = [{ status: "missing" }, ready(bundle("3".repeat(64), owner))];
+    const { service, resolveBundle } = setup({ events: [listing(owner, late)], deps: { bundleRetryMs: [300] } });
+    resolveBundle.mockImplementation(() => of<BundleState[]>({ status: "loading" }, resolutions.shift() ?? { status: "missing" }));
+    const feed = service.createDiscoverFeed("global");
+    const missing = await quiet(feed.state$);
+    expect(missing.cards).toEqual([]);
+    expect(resolveBundle).toHaveBeenCalledTimes(1);
+    const found = await until(feed.state$, (s) => s.cards.length === 1);
+    expect(found.cards[0].link).toBe(late);
+    expect(resolveBundle).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops a bundle whose expiry has passed since it resolved", async () => {
+    const owner = pk(), soon = link();
+    const expires_at = (now() - 5) * 1000;
+    const { service } = setup({
+      events: [listing(owner, soon)],
+      // Resolved as unexpired, but its expiry is already in the past.
+      bundles: { [soon]: ready(bundle("4".repeat(64), owner, { expires_at } as Partial<InviteBundle>)) },
+    });
+    const state = await quiet(service.createDiscoverFeed("global").state$);
+    expect(state.cards).toEqual([]);
+  });
+});
+
+describe("Discover feed: window bounds", () => {
+  it("hides listings the relays returned from before the window", async () => {
+    const owner = pk(), recent = link(), old = link();
+    const oldListing = listing(owner, old, now() - INITIAL_SPAN - 600);
+    const { service, store } = setup({
+      events: [listing(owner, recent), oldListing],
+      bundles: { [recent]: ready(bundle("5".repeat(64), owner)), [old]: ready(bundle("6".repeat(64), owner)) },
+    });
+    const state = await quiet(service.createDiscoverFeed("global").state$);
+    expect(store.getEvent(oldListing.id)).toBeDefined();
+    expect(state.cards.map((c) => c.link)).toEqual([recent]);
+  });
+
+  it("keeps widening on one loadOlder while widenings add nothing", async () => {
+    const owner = pk(), old = link();
+    const { service } = setup({
+      events: [listing(owner, old, now() - 200 * 86400)],
+      bundles: { [old]: ready(bundle("7".repeat(64), owner)) },
+    });
+    const feed = service.createDiscoverFeed("global");
+    await quiet(feed.state$);
+    feed.loadOlder();
+    const state = await until(feed.state$, (s) => s.cards.length === 1);
+    expect(state.cards[0].link).toBe(old);
+  });
+
+  it("caps a flood: a bounded number of pages and bundle resolutions", async () => {
+    const spammer = pk();
+    const events = Array.from({ length: 2000 }, (_, i) => listing(spammer, link(), now() - 60 - i * 10));
+    const { service, pool, resolveBundle } = setup({ events });
+    const feed = service.createDiscoverFeed("global");
+    const state = await quiet(feed.state$);
+    const listingPages = pool.requests.filter((f) => f.some((x) => x.kinds?.includes(3314)));
+    expect(listingPages.length).toBeLessThanOrEqual(MAX_PAGES_PER_WINDOW + 1);
+    expect(resolveBundle).toHaveBeenCalledTimes(DISPLAY_STEP);
+    expect(state.exhausted).toBe(false);
+
+    // The next call reveals more of what is loaded, without paging.
+    feed.loadOlder();
+    await sleep(50);
+    expect(resolveBundle).toHaveBeenCalledTimes(DISPLAY_STEP * 2);
+    expect(pool.requests.filter((f) => f.some((x) => x.kinds?.includes(3314)))).toHaveLength(listingPages.length);
+  });
+});
+
+describe("Discover feed: identity and lifecycle", () => {
+  it("keeps unchanged cards, and the state, across unrelated emissions", async () => {
+    const owner = pk(), a = link(), b = link();
+    const cidA = "a".repeat(64), cidB = "b".repeat(64);
+    const { service, joined$ } = setup({
+      events: [listing(owner, a, now() - 100), listing(owner, b, now() - 200)],
+      bundles: { [a]: ready(bundle(cidA, owner)), [b]: ready(bundle(cidB, owner)) },
+    });
+    const feed = service.createDiscoverFeed("global");
+    const before = await until(feed.state$, (s) => settled(s) && s.cards.length === 2);
+    joined$.next(new Set([cidA]));
+    const after = await until(feed.state$, (s) => s.cards[0]?.joined === true);
+    expect(after.cards[0]).not.toBe(before.cards[0]);
+    expect(after.cards[1]).toBe(before.cards[1]);
+    const emitted = record(feed.state$);
+    joined$.next(new Set([cidA]));
+    await sleep(50);
+    expect(emitted).toEqual([after]);
+    expect(emitted[0]).toBe(after);
+  });
+
+  it("reuses the running feed within the keep-alive grace", async () => {
+    const owner = pk(), l = link();
+    const { service, pool, resolveBundle } = setup({
+      events: [listing(owner, l)], bundles: { [l]: ready(bundle("8".repeat(64), owner)) }, deps: { keepAliveMs: 500 },
+    });
+    const feed = service.createDiscoverFeed("global");
+    const first = feed.state$.subscribe();
+    const state = await firstValueFrom(feed.state$.pipe(filter((s) => settled(s) && s.cards.length === 1), timeout(3000)));
+    first.unsubscribe();
+    const requests = pool.requests.length;
+    await sleep(20);
+    const replayed = await firstValueFrom(feed.state$);
+    expect(replayed).toBe(state);
+    expect(pool.requests.length).toBe(requests);
+    expect(resolveBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports the graph as loading after an account switch until the new viewer's graph posts", async () => {
+    const first = pk(), second = pk();
+    const { service, active$, graph$, graphStatus$, ensureSocialGraph } = setup({
+      viewer: first, graph: view(first, {}), graphState: "ready",
+    });
+    let post!: () => void;
+    ensureSocialGraph.mockImplementation(async (pubkey: string) => {
+      if (pubkey === second) await new Promise<void>((r) => (post = r));
+    });
+    const feed = service.createDiscoverFeed("network");
+    await until(feed.state$, (s) => !s.loading && !s.graphLoading);
+    active$.next(second);
+    // The stale status still says "ready" for the first account.
+    const switched = await until(feed.state$, (s) => !s.loading);
+    expect(switched.graphLoading).toBe(true);
+    await sleep(30);
+    expect((await firstValueFrom(feed.state$)).graphLoading).toBe(true);
+
+    graphStatus$.next({ state: "error", error: "no relays" });
+    graph$.next(undefined);
+    post();
+    const failed = await until(feed.state$, (s) => s.graphError !== null);
+    expect(failed).toMatchObject({ graphLoading: false, graphError: "no relays" });
   });
 });
