@@ -424,6 +424,9 @@ function Shell() {
             }`}
           >
             <Sidebar
+              // Keyed so per-community local state (nickname editor, join progress)
+              // never carries over to the next community or preview.
+              key={activeCommunity.material.community_id}
               cid={activeCommunity.material.community_id}
               selectedChannel={selectedChannel}
               mentionsActive={onMentions}
@@ -444,9 +447,8 @@ function Shell() {
               onInvite={() => setModal("invite")}
               onSettings={() => navigate(`/c/${activeCommunity.material.community_id}/settings`)}
               onClosePreview={() => {
-                const cid = activeCommunity.material.community_id;
-                closePreview(cid);
-                if (cid === selectedCid) navigate("/");
+                closePreview(activeCommunity.material.community_id);
+                navigate("/");
               }}
             />
           </div>
@@ -859,7 +861,7 @@ function Sidebar({
           </div>
         )}
       </div>
-      {previewing && <JoinPreviewButton cid={cid} onClose={onClosePreview} />}
+      {previewing && <JoinPreviewButton key={cid} cid={cid} onClose={onClosePreview} />}
       {dissolved && (
         <div className="text-error text-sm p-3">
           This community has been dissolved. It is now read-only.
