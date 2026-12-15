@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { ArrowLeft, Hash, Lock, MessageSquare, Pin, Plus, UserPlus, Users, Wrench } from "lucide-react";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { useCommunity } from "../../hooks/use-community";
+import { usePreview } from "../../hooks/use-preview";
 import { useChannelFeed } from "../../hooks/use-channel-feed";
 import type { ChatMessage } from "../../chat/fold";
 import { useMarkRead, useNewMessagesDivider } from "../../chat/useUnread";
@@ -57,6 +58,8 @@ export function ChannelView({
   const pubkey = account?.pubkey ?? "";
   const channels = use$(community?.channelViews$) ?? NO_CHANNELS;
   const dissolved = use$(community?.dissolved$) ?? false;
+  // A preview reads without joining: it never writes, marks read or starts calls.
+  const previewing = Boolean(usePreview(cid));
   const feed = useChannelFeed(community, channelId);
   const messages = feed.messages;
   const channel = channels.find((c) => c.channel_id === channelId);
@@ -119,14 +122,14 @@ export function ChannelView({
 
   const { dividerId, captured } = useNewMessagesDivider(community, channelId, messages);
   const [atBottom, setAtBottom] = useState(true);
-  useMarkRead(community, channelId, captured && (!showTimeline || atBottom));
+  useMarkRead(community, channelId, !previewing && captured && (!showTimeline || atBottom));
 
   // Public channels are readable by every member; a private one only if we hold
   // its key. `hasChannelKey` is the package's own check against material — the
   // same rule its ChannelView.accessible flag exposes.
   const channelAccessible =
     !channel?.private || (community ? hasChannelKey(community.material, channelId) : false);
-  const canDirectInvite = Boolean(community && channelAccessible && (channel?.private ? canManageChannels : canCreateInvite));
+  const canDirectInvite = Boolean(!previewing && community && channelAccessible && (channel?.private ? canManageChannels : canCreateInvite));
 
   // The user's NIP-30 favorite custom emojis (kind 10030 + referenced packs).
   const favorites = useFavoriteEmojis(pubkey, account?.signer);
@@ -158,7 +161,7 @@ export function ChannelView({
   // Writing needs the channel's key as well as a live community: every channel
   // write path now throws MissingChannelKeyError for a private channel we can't
   // decrypt, so offering the composer there would only produce a failed send.
-  const canWrite = !dissolved && channelAccessible;
+  const canWrite = !dissolved && !previewing && channelAccessible;
   const composingPost = isForum && !showTimeline && newPostOpen;
 
   const jumpToMessage = useCallback((id: string) => {
@@ -190,7 +193,7 @@ export function ChannelView({
           </span>
         )}
         <div className={topic ? "md:hidden flex-1" : "flex-1"} />
-        {channel && <ChannelCallButton cid={cid} channelId={channelId} name={channel.name} />}
+        {channel && !previewing && <ChannelCallButton cid={cid} channelId={channelId} name={channel.name} />}
         {devMode && channel?.private && (
           <button
             className="btn btn-ghost btn-sm btn-circle text-warning"
@@ -200,14 +203,14 @@ export function ChannelView({
             <Wrench size={18} />
           </button>
         )}
-        <button
+        {!previewing && <button
           className="btn btn-ghost btn-sm btn-circle"
           title={canDirectInvite ? "Direct invite" : "You do not have permission to invite here"}
           disabled={!canDirectInvite}
           onClick={() => setDirectInviteOpen(true)}
         >
           <UserPlus size={18} />
-        </button>
+        </button>}
         {!postId && community && <button
           className={`btn btn-ghost btn-sm btn-circle relative ${pinsOpen ? "btn-active" : ""}`}
           title="Pinned messages"
@@ -241,7 +244,7 @@ export function ChannelView({
           onClose={() => setPrivateDebugOpen(false)}
         />
       )}
-      {channel && <VoiceCallPanel cid={cid} channelId={channelId} name={channel.name} />}
+      {channel && <VoiceCallPanel cid={cid} channelId={channelId} name={channel.name} canJoin={!previewing} />}
       {jumpError && <p role="status" className="px-4 py-2 text-sm text-warning">{jumpError}</p>}
       {feed.anchored && <button type="button" className="btn btn-ghost btn-sm shrink-0" onClick={() => {
         pendingJump.current = null;

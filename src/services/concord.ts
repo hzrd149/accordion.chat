@@ -16,6 +16,7 @@ import { createConcordEnvelopeFactory } from "./concord-envelopes";
 import { selectEnvelopeBackend } from "./envelope-backend";
 import type { EnvelopeBackend } from "./envelope-backend";
 import { attachEnvelopeFileMaintenance, resumeSqliteErasures } from "./sqlite/maintenance";
+import { closePreview } from "./community-preview";
 
 export interface ConcordState {
   client: ConcordClient | null;
@@ -72,6 +73,8 @@ function startSession(owner: Session) {
 function retireSession(): Promise<void> {
   const owner = session;
   session = undefined;
+  // A community preview reads through this client's signer; it never outlives it.
+  closePreview();
   state.next(emptyState());
   if (!owner) return Promise.resolve();
   try { owner.retire(); }

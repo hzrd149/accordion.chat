@@ -28,7 +28,12 @@ export function ChannelCallButton({ cid, channelId, name }: { cid: string; chann
  * or when someone else is already in. Starting a call from an empty channel goes
  * through the header's call button. Chat renders below it either way.
  */
-export function VoiceCallPanel({ cid, channelId, name }: { cid: string; channelId: string; name: string }) {
+export function VoiceCallPanel({ cid, channelId, name, canJoin = true }: {
+  cid: string;
+  channelId: string;
+  name: string;
+  canJoin?: boolean;
+}) {
   const { active, pending, error, join, setStageEl } = useCall();
   const { roster } = useChannelRoster(cid, channelId);
   const isActiveHere = active?.cid === cid && active?.channelId === channelId;
@@ -62,7 +67,7 @@ export function VoiceCallPanel({ cid, channelId, name }: { cid: string; channelI
           <button className="btn btn-primary" disabled>
             <Loader2 className="animate-spin" size={16} /> Connecting…
           </button>
-        ) : (
+        ) : canJoin && (
           <button className="btn btn-primary" onClick={() => join({ cid, channelId, channelName: name })}>
             <Phone size={16} /> Join call
           </button>

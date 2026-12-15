@@ -36,6 +36,7 @@ vi.mock("applesauce-react/hooks", async () => {
   };
 });
 vi.mock("../src/hooks/use-community", () => ({ useCommunity: () => state.community }));
+vi.mock("../src/hooks/use-preview", () => ({ usePreview: () => undefined }));
 vi.mock("../src/hooks/use-channel-feed", async () => {
   const { use$ } = await import("applesauce-react/hooks");
   const seekMessage = async () => true;

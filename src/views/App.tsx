@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router";
 import { AtSign, Hash, Inbox, Loader2, Lock, LogOut, Maximize2, Menu, MessageSquare, MessagesSquare, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
+import { usePreview } from "../hooks/use-preview";
+import { closePreview, joinPreview } from "../services/community-preview";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { logoutAccount, logouts$ } from "../services/logout";
 import { ConcordBoundary } from "../components/ConcordBoundary";
@@ -15,7 +17,7 @@ import { unreadLabel, useCommunityUnread } from "../chat/useUnread";
 import type { ChannelUnread } from "@applesauce/concord";
 import { useMentions } from "../chat/useMentions";
 import { Login } from "./Login";
-import { CreateChannelModal, CreateCommunityModal, JoinModal, Modal } from "../components/modals";
+import { CreateChannelModal, CreateCommunityModal, JoinModal, Modal, describeJoinError } from "../components/modals";
 import { InviteModal } from "../components/invite-links";
 import { NicknameModal } from "../components/NicknameModal";
 import { colorFor, formatTime } from "../helpers/util";
@@ -280,6 +282,13 @@ function Shell() {
           navOpen ? "max-md:translate-x-0" : "max-md:-translate-x-full"
         }`}
       >
+        <PreviewRailIcon
+          selectedCid={selectedCid}
+          onOpen={(cid) => {
+            navigate(`/c/${cid}`);
+            setNavOpen(false);
+          }}
+        />
         {communityIds.map((cid) => (
           <RailIcon
             key={cid}
@@ -428,6 +437,10 @@ function Shell() {
               onNewChannel={() => setModal("channel")}
               onInvite={() => setModal("invite")}
               onSettings={() => navigate(`/c/${activeCommunity.material.community_id}/settings`)}
+              onClosePreview={() => {
+                closePreview();
+                navigate("/");
+              }}
             />
           </div>
           {onThreads ? (
@@ -544,6 +557,7 @@ function Shell() {
           initialLink={inviteMatch ? window.location.href : ""}
           onClose={() => (inviteMatch ? navigate("/") : setModal(null))}
           onJoined={(id) => navigate(`/c/${id}`)}
+          onPreview={(id) => navigate(`/c/${id}`)}
         />
       )}
       {modal === "channel" && activeCommunity && (
@@ -590,6 +604,63 @@ function RailIcon({ cid, active, onClick }: { cid: string; active: boolean; onCl
         {iconUrl ? <img className="w-full h-full object-cover" src={iconUrl} alt="" /> : name.slice(0, 2).toUpperCase()}
       </button>
       <CommunityStatusDot cid={cid} />
+    </div>
+  );
+}
+
+/** The community being previewed, set apart from joined ones by a dashed outline. */
+function PreviewRailIcon({ selectedCid, onOpen }: {
+  selectedCid: string | null;
+  onOpen: (cid: string) => void;
+}) {
+  const preview = usePreview();
+  const community = preview?.community;
+  const metadata = use$(community?.metadata$);
+  const iconUrl = useDecryptedImage(community, "icon");
+  if (!preview || !community) return null;
+  const cid = community.communityId;
+  const name = metadata?.name ?? preview.bundle.name;
+  const active = cid === selectedCid;
+  return (
+    <div className="relative w-12 h-12 shrink-0">
+      <button
+        className={`w-full h-full relative overflow-hidden flex items-center justify-center font-semibold text-base-content text-lg bg-base-200 border-2 border-dashed border-base-content/40 transition-all hover:rounded-2xl ${
+          active
+            ? "rounded-2xl before:content-[''] before:absolute before:-left-4 before:w-2 before:h-10 before:rounded-r before:bg-base-content"
+            : "rounded-3xl"
+        }`}
+        title={`Preview: ${name}`}
+        onClick={() => onOpen(cid)}
+      >
+        {iconUrl ? <img className="w-full h-full object-cover" src={iconUrl} alt="" /> : name.slice(0, 2).toUpperCase()}
+      </button>
+    </div>
+  );
+}
+
+/** Joins the previewed community: records membership and publishes the Guestbook Join. */
+function JoinPreviewButton({ onClose }: { onClose: () => void }) {
+  const syncError = usePreview()?.error;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function join() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await joinPreview();
+    } catch (e) {
+      setError(describeJoinError(e, undefined));
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="p-3 border-b border-base-300 shrink-0">
+      <button className="btn btn-primary btn-block" onClick={join} disabled={busy}>
+        {busy ? <><Loader2 size={18} className="animate-spin" /> Joining…</> : "Join community"}
+      </button>
+      {(error || syncError) && <p role="alert" className="text-error text-xs mt-2">{error || syncError}</p>}
+      <button className="btn btn-ghost btn-block mt-2" onClick={onClose} disabled={busy}>Close preview</button>
     </div>
   );
 }
@@ -701,6 +772,7 @@ function Sidebar({
   onNewChannel,
   onInvite,
   onSettings,
+  onClosePreview,
 }: {
   cid: string;
   selectedChannel: string | null;
@@ -712,14 +784,18 @@ function Sidebar({
   onNewChannel: () => void;
   onInvite: () => void;
   onSettings: () => void;
+  onClosePreview: () => void;
 }) {
   const community = useCommunity(cid);
+  const previewing = Boolean(usePreview(cid));
   const account = useActiveAccount();
   const pubkey = account?.pubkey ?? "";
   const metadata = use$(community?.metadata$);
   // The SDK's sidebar: accessible channels grouped under their categories.
   const channelGroups = use$(community?.arrangement$) ?? NO_GROUPS;
   const dissolved = use$(community?.dissolved$) ?? false;
+  // A preview writes nothing, so it offers no member or staff controls.
+  const readOnly = dissolved || previewing;
   // The `$` forms, not the `canDo` snapshots: these gate rendered controls, so
   // they have to re-emit when a role grant changes the answer.
   const canManageChannels = use$(() => community?.can$(PERM.MANAGE_CHANNELS), [community]) ?? false;
@@ -735,8 +811,8 @@ function Sidebar({
   const mentionUnread = unread?.mentions.count ?? 0;
   // Thread cursors fall back to the community baseline, so pre-join replies read as read.
   useEffect(() => {
-    if (cid && pubkey) ensureBaseline(pubkey, cid);
-  }, [cid, pubkey]);
+    if (cid && pubkey && !previewing) ensureBaseline(pubkey, cid);
+  }, [cid, pubkey, previewing]);
   // Threads you're part of with replies you haven't seen: a dot, never a mention count.
   const threads = useParticipatedThreads(community, channelIds, pubkey);
   const threadsNew = threads.some((t) => threadHasNew(t, pubkey, getThreadLastRead(readState, cid, t.rootId)));
@@ -748,7 +824,7 @@ function Sidebar({
         <div className="text-sm font-semibold text-base-content truncate">
           <UserName pubkey={pubkey} community={community} />
         </div>
-        <div className="text-[11px] text-base-content/60 truncate">{pubkey === community?.material.owner ? "Owner" : "Member"}</div>
+        <div className="text-[11px] text-base-content/60 truncate">{previewing ? "Previewing" : pubkey === community?.material.owner ? "Owner" : "Member"}</div>
       </div>
     </>
   );
@@ -769,12 +845,15 @@ function Sidebar({
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1 shrink-0">
-          <button className="btn btn-ghost btn-sm btn-circle" title="Community settings" onClick={onSettings}>
-            <Settings size={18} />
-          </button>
-        </div>
+        {!previewing && (
+          <div className="flex items-center gap-1 shrink-0">
+            <button className="btn btn-ghost btn-sm btn-circle" title="Community settings" onClick={onSettings}>
+              <Settings size={18} />
+            </button>
+          </div>
+        )}
       </div>
+      {previewing && <JoinPreviewButton onClose={onClosePreview} />}
       {dissolved && (
         <div className="text-error text-sm p-3">
           This community has been dissolved. It is now read-only.
@@ -820,7 +899,7 @@ function Sidebar({
         </button>
         <div className="flex justify-between items-center text-[11px] uppercase text-base-content/60 font-semibold pt-4 px-2 pb-1">
           <span>Channels</span>
-          {canManageChannels && !dissolved && (
+          {canManageChannels && !readOnly && (
             <button className="btn btn-ghost btn-xs btn-circle" title="Create channel" onClick={onNewChannel}>
               <Plus size={16} />
             </button>
@@ -845,7 +924,7 @@ function Sidebar({
             ))}
           </Fragment>
         ))}
-        {canInvite && !dissolved && (
+        {canInvite && !readOnly && (
           <button
             className="flex items-center gap-1.5 px-2 py-1.5 rounded w-full text-left font-medium mt-3 text-success hover:bg-base-300"
             onClick={onInvite}
@@ -856,7 +935,7 @@ function Sidebar({
         )}
       </div>
       <div className="h-13 bg-base-300 flex items-center px-2 gap-2 shrink-0">
-        {canNickname && !dissolved && community ? (
+        {canNickname && !readOnly && community ? (
           <button className="flex-1 min-w-0 flex items-center gap-2 rounded-lg p-1 -m-1 hover:bg-base-200"
             title="Change your nickname in this community" onClick={() => setEditingNickname(true)}>
             {identity}
@@ -1002,6 +1081,7 @@ function SidePanel({
 }) {
   const community = useCommunity(cid);
   const dissolved = use$(community?.dissolved$) ?? false;
+  const previewing = Boolean(usePreview(cid));
   const title = mode === "members" ? "Members" : threadRootId ? "Thread" : "Threads";
   return (
     <aside className="w-88 shrink-0 flex flex-col bg-base-200 min-h-0 max-md:fixed max-md:inset-y-0 max-md:right-0 max-md:z-40 max-md:w-[min(400px,92vw)] max-md:safe-fixed-y max-md:shadow-2xl">
@@ -1026,7 +1106,7 @@ function SidePanel({
             cid={cid}
             channelId={channelId}
             threadRootId={threadRootId}
-            canWrite={!dissolved}
+            canWrite={!dissolved && !previewing}
             favorites={favorites}
             onOpenThread={onOpenThread}
             onCloseThread={onCloseThread}

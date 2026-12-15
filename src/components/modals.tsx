@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Subscription } from "rxjs";
-import { Check, KeyRound, X } from "lucide-react";
+import { Check, Eye, KeyRound, X } from "lucide-react";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { useConcord } from "../hooks/use-concord";
 import { useCommunity } from "../hooks/use-community";
 import { useInvitePreview, type InvitePreview } from "../hooks/use-invite-preview";
 import { UserAvatar, UserName } from "./User";
 import { toast, toastSuccess } from "../services/toasts";
+import { openPreview } from "../services/community-preview";
 import { describeSignerRequest, nextSignerRequestId, signerApprovalHint, signerRequests$, type SignerRequest } from "../services/signer-activity";
 import { COMMUNITY_LIST_KIND, ENCRYPTED_SEAL_KIND, PLAINTEXT_SEAL_KIND, rumorMs } from "@applesauce/concord/helpers";
 import { CommunityRootUnverifiedError } from "@applesauce/concord";
@@ -198,7 +199,7 @@ const JOIN_STEPS = [
 ] as const;
 
 /** Turn the SDK's protocol-level join errors into something a user can act on. */
-function describeJoinError(error: unknown, rejected: SignerRequest | undefined): string {
+export function describeJoinError(error: unknown, rejected: SignerRequest | undefined): string {
   if (rejected) return `Your signer did not complete "${describeSignerRequest(rejected)}" (${rejected.error ?? "rejected"}). Joining needs that approval — try again and approve the request.`;
   const message = error instanceof Error ? error.message : String(error);
   if (error instanceof CommunityRootUnverifiedError)
@@ -214,10 +215,12 @@ export function JoinModal({
   initialLink = "",
   onClose,
   onJoined,
+  onPreview,
 }: {
   initialLink?: string;
   onClose: () => void;
   onJoined: (id: string) => void;
+  onPreview: (id: string) => void;
 }) {
   const client = useConcord();
   const account = useActiveAccount();
@@ -384,6 +387,12 @@ export function JoinModal({
         <button className="btn btn-ghost" onClick={onClose} title={busy ? "Joining continues in the background" : undefined}>
           {busy ? "Hide" : "Cancel"}
         </button>
+        {preview.status === "ready" && !alreadyMember && !started && (
+          <button className="btn" onClick={() => onPreview(openPreview(client, preview.bundle))}>
+            <Eye size={18} aria-hidden="true" />
+            Preview
+          </button>
+        )}
         <button className="btn btn-primary" onClick={join} disabled={!ready || busy}>
           {busy
             ? "Joining…"

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useActiveAccount } from "applesauce-react/hooks";
 import { ArrowLeft, CornerDownRight, Reply } from "lucide-react";
 import { useCommunity } from "../../hooks/use-community";
+import { usePreview } from "../../hooks/use-preview";
 import { useThread } from "../../chat/useMessages";
 import { clockTime, colorFor, formatTime } from "../../helpers/util";
 import { UserAvatar, UserName } from "../../components/User";
@@ -40,9 +41,11 @@ export function ThreadView({
   // Seeing a thread reads its replies (the Threads view's per-thread cursor).
   const newestReplyMs = comments.reduce((max, c) => Math.max(max, c.ms), 0);
   const viewer = account?.pubkey ?? "";
+  // A preview keeps no read state for a community not joined.
+  const previewing = Boolean(usePreview(cid));
   useEffect(() => {
-    if (viewer && newestReplyMs) markThreadRead(viewer, cid, root.id, newestReplyMs);
-  }, [viewer, cid, root.id, newestReplyMs]);
+    if (viewer && newestReplyMs && !previewing) markThreadRead(viewer, cid, root.id, newestReplyMs);
+  }, [viewer, cid, root.id, newestReplyMs, previewing]);
   const subject = getSubject(root.raw);
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
