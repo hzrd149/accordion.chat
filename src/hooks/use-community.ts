@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { merge } from "rxjs";
 import type { ConcordClient, ConcordCommunity } from "@applesauce/concord";
 import { useConcord } from "./use-concord";
-import { communityPreview$, getPreview } from "../services/community-preview";
+import { communityPreviews$, getPreview } from "../services/community-preview";
 
 /** A joined community, or else the open preview of `cid` for this client. */
 function resolve(client: ConcordClient, cid: string | undefined): ConcordCommunity | undefined {
@@ -26,7 +26,7 @@ export function useCommunity(cid: string | undefined): ConcordCommunity | undefi
     // Both sources replay on subscribe, so this re-resolves immediately (covering
     // a cid change) and again whenever an engine or the preview changes. The
     // setState lives in the subscription callback, not the effect body.
-    const sub = merge(client.communities$, communityPreview$).subscribe(() => setCommunity(resolve(client, cid)));
+    const sub = merge(client.communities$, communityPreviews$).subscribe(() => setCommunity(resolve(client, cid)));
     return () => sub.unsubscribe();
   }, [client, cid]);
 

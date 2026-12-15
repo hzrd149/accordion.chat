@@ -4,8 +4,10 @@
 // a Community List entry. Joining goes through the client, which authenticates the
 // root, records membership and publishes the Join; the preview is then discarded.
 //
-// One preview at a time, held in memory only: its material is never persisted.
+// Several previews may be open at once, keyed by community id, held in memory
+// only: their material is never persisted.
 import { BehaviorSubject } from "rxjs";
+import type { Subscription } from "rxjs";
 import { ConcordCommunity, logger } from "@applesauce/concord";
 import type { ConcordClient, InviteBundle } from "@applesauce/concord";
 import { eventStore, pool } from "../nostr";
@@ -20,24 +22,33 @@ export interface CommunityPreview {
   error?: string;
 }
 
-const state = new BehaviorSubject<CommunityPreview | undefined>(undefined);
-export const communityPreview$ = state.asObservable();
+/** Open previews by community id, in the order they were opened. */
+const state = new BehaviorSubject<ReadonlyMap<string, CommunityPreview>>(new Map());
+export const communityPreviews$ = state.asObservable();
+/** Per-preview watchers that drop a preview once its community is joined elsewhere. */
+const watchers = new Map<string, Subscription>();
 
-/** The active preview engine, when `cid` is the community being previewed. */
+function update(change: (previews: Map<string, CommunityPreview>) => void) {
+  const next = new Map(state.value);
+  change(next);
+  state.next(next);
+}
+
+/** The open preview of `cid`, when there is one. */
 export function getPreview(cid: string | undefined): CommunityPreview | undefined {
-  const preview = state.value;
-  return cid && preview?.community.communityId === cid ? preview : undefined;
+  return cid ? state.value.get(cid) : undefined;
 }
 
 /**
- * Open a read-only preview of an invite bundle's community. A community already
- * joined needs no preview; its id is returned unchanged.
+ * Open a read-only preview of an invite bundle's community, alongside any others.
+ * A community already joined or already previewed by this client keeps its engine;
+ * its id is returned unchanged.
  */
 export function openPreview(client: ConcordClient, bundle: InviteBundle): string {
   const cid = bundle.community_id;
   if (client.getCommunity(cid)) return cid;
   if (getPreview(cid)?.client === client) return cid;
-  closePreview();
+  closePreview(cid);
   const community = new ConcordCommunity({
     material: previewMaterial(bundle),
     signer: client.signer,
@@ -51,29 +62,41 @@ export function openPreview(client: ConcordClient, bundle: InviteBundle): string
     logger: logger.extend("accordion:preview"),
   });
   const preview: CommunityPreview = { bundle, community, client };
-  state.next(preview);
+  update((previews) => previews.set(cid, preview));
+  // Joined by another route (e.g. the Join modal): the joined engine takes over.
+  watchers.set(cid, client.communities$.subscribe(() => {
+    if (client.getCommunity(cid) && getPreview(cid) === preview) closePreview(cid);
+  }));
   void community.start().catch((error: unknown) => {
-    if (state.value !== preview) return;
-    state.next({ ...preview, error: error instanceof Error ? error.message : String(error) });
+    const current = getPreview(cid);
+    if (current?.community !== community) return;
+    update((previews) => previews.set(cid, { ...current, error: error instanceof Error ? error.message : String(error) }));
   });
   return cid;
 }
 
-/** Discard the preview engine and its in-memory history. The Concord service also
- *  calls this when it retires a client (sign-out, account switch, tab handover). */
-export function closePreview() {
-  const preview = state.value;
+/** Discard one preview engine and its in-memory history. */
+export function closePreview(cid: string) {
+  const preview = getPreview(cid);
+  watchers.get(cid)?.unsubscribe();
+  watchers.delete(cid);
   if (!preview) return;
-  state.next(undefined);
+  update((previews) => previews.delete(cid));
   try { preview.community.dispose(); }
   catch (error) { console.warn("Could not dispose community preview", error); }
 }
 
-/** Join the previewed community, then drop the preview in favor of the joined engine. */
-export async function joinPreview(): Promise<string> {
-  const preview = state.value;
+/** Discard every preview. The Concord service calls this when it retires a client
+ *  (sign-out, account switch, tab handover). */
+export function closeAllPreviews() {
+  for (const cid of [...state.value.keys()]) closePreview(cid);
+}
+
+/** Join a previewed community, then drop its preview in favor of the joined engine. */
+export async function joinPreview(cid: string): Promise<string> {
+  const preview = getPreview(cid);
   if (!preview) throw new Error("No community preview is open");
   const community = await preview.client.joinByBundle(preview.bundle);
-  if (state.value === preview) closePreview();
+  if (getPreview(cid) === preview) closePreview(cid);
   return community.communityId;
 }

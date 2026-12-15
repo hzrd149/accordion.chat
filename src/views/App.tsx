@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router";
 import { AtSign, Hash, Inbox, Loader2, Lock, LogOut, Maximize2, Menu, MessageSquare, MessagesSquare, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
-import { usePreview } from "../hooks/use-preview";
+import { usePreview, usePreviews } from "../hooks/use-preview";
 import { closePreview, joinPreview } from "../services/community-preview";
+import type { CommunityPreview } from "../services/community-preview";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { logoutAccount, logouts$ } from "../services/logout";
 import { ConcordBoundary } from "../components/ConcordBoundary";
@@ -129,6 +130,7 @@ function Shell() {
   const communityIds =
     use$(() => client.communities$.pipe(map((states) => states.map((state) => state.material.community_id)), distinctUntilChanged(sameStrings)), [client]) ??
     NO_COMMUNITY_IDS;
+  const previews = usePreviews();
   // Saved memberships are usable before relay-list reconciliation; until then an
   // empty list does not mean the user has no communities.
   const restored = use$(client.restored$) ?? false;
@@ -282,13 +284,17 @@ function Shell() {
           navOpen ? "max-md:translate-x-0" : "max-md:-translate-x-full"
         }`}
       >
-        <PreviewRailIcon
-          selectedCid={selectedCid}
-          onOpen={(cid) => {
-            navigate(`/c/${cid}`);
-            setNavOpen(false);
-          }}
-        />
+        {previews.map((preview) => (
+          <PreviewRailIcon
+            key={preview.community.communityId}
+            preview={preview}
+            selectedCid={selectedCid}
+            onOpen={(cid) => {
+              navigate(`/c/${cid}`);
+              setNavOpen(false);
+            }}
+          />
+        ))}
         {communityIds.map((cid) => (
           <RailIcon
             key={cid}
@@ -438,8 +444,9 @@ function Shell() {
               onInvite={() => setModal("invite")}
               onSettings={() => navigate(`/c/${activeCommunity.material.community_id}/settings`)}
               onClosePreview={() => {
-                closePreview();
-                navigate("/");
+                const cid = activeCommunity.material.community_id;
+                closePreview(cid);
+                if (cid === selectedCid) navigate("/");
               }}
             />
           </div>
@@ -608,16 +615,15 @@ function RailIcon({ cid, active, onClick }: { cid: string; active: boolean; onCl
   );
 }
 
-/** The community being previewed, set apart from joined ones by a dashed outline. */
-function PreviewRailIcon({ selectedCid, onOpen }: {
+/** A community being previewed, set apart from joined ones by a dashed outline. */
+function PreviewRailIcon({ preview, selectedCid, onOpen }: {
+  preview: CommunityPreview;
   selectedCid: string | null;
   onOpen: (cid: string) => void;
 }) {
-  const preview = usePreview();
-  const community = preview?.community;
-  const metadata = use$(community?.metadata$);
+  const community = preview.community;
+  const metadata = use$(community.metadata$);
   const iconUrl = useDecryptedImage(community, "icon");
-  if (!preview || !community) return null;
   const cid = community.communityId;
   const name = metadata?.name ?? preview.bundle.name;
   const active = cid === selectedCid;
@@ -639,8 +645,8 @@ function PreviewRailIcon({ selectedCid, onOpen }: {
 }
 
 /** Joins the previewed community: records membership and publishes the Guestbook Join. */
-function JoinPreviewButton({ onClose }: { onClose: () => void }) {
-  const syncError = usePreview()?.error;
+function JoinPreviewButton({ cid, onClose }: { cid: string; onClose: () => void }) {
+  const syncError = usePreview(cid)?.error;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function join() {
@@ -648,7 +654,7 @@ function JoinPreviewButton({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError("");
     try {
-      await joinPreview();
+      await joinPreview(cid);
     } catch (e) {
       setError(describeJoinError(e, undefined));
       setBusy(false);
@@ -853,7 +859,7 @@ function Sidebar({
           </div>
         )}
       </div>
-      {previewing && <JoinPreviewButton onClose={onClosePreview} />}
+      {previewing && <JoinPreviewButton cid={cid} onClose={onClosePreview} />}
       {dissolved && (
         <div className="text-error text-sm p-3">
           This community has been dissolved. It is now read-only.
