@@ -593,6 +593,27 @@ describe("Discover feed: identity and lifecycle", () => {
     expect(resolveBundle).toHaveBeenCalledTimes(1);
   });
 
+  it("stops the Global feed as soon as its last subscriber leaves, while Network lingers", async () => {
+    const viewer = pk(), l = link();
+    const { service, pool, resolveBundle } = setup({
+      viewer, graph: view(viewer, {}), events: [listing(viewer, l)], bundles: { [l]: ready(bundle("9".repeat(64), viewer)) },
+      deps: { keepAliveMs: { network: 200 } },
+    });
+    const global = service.createDiscoverFeed("global");
+    const sub = global.state$.subscribe();
+    await firstValueFrom(global.state$.pipe(filter((s) => settled(s) && s.cards.length === 1), timeout(3000)));
+    sub.unsubscribe();
+    expect(pool.open).toBe(0);
+    await firstValueFrom(global.state$.pipe(filter((s) => settled(s) && s.cards.length === 1), timeout(3000)));
+    expect(resolveBundle).toHaveBeenCalledTimes(2);
+
+    const network = service.createDiscoverFeed("network");
+    const first = network.state$.subscribe();
+    const state = await firstValueFrom(network.state$.pipe(filter((s) => settled(s) && s.cards.length === 1), timeout(3000)));
+    first.unsubscribe();
+    expect(await firstValueFrom(network.state$)).toBe(state);
+  });
+
   it("reports the graph as loading after an account switch until the new viewer's graph posts", async () => {
     const first = pk(), second = pk();
     const { service, active$, graph$, graphStatus$, ensureSocialGraph } = setup({

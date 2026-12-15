@@ -38,3 +38,20 @@ it("keeps the acknowledgment for the page when storage is unavailable", () => {
   }
   setDiscoverGlobalAck(false);
 });
+
+it("keeps the acknowledgment for the page when only writes fail", () => {
+  const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+  const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => { throw new Error("quota"); });
+  try {
+    setDiscoverGlobalAck(true);
+    expect(localStorage.getItem(DISCOVER_GLOBAL_ACK_KEY)).toBeNull();
+    expect(getDiscoverGlobalAck()).toBe(true);
+    setDiscoverGlobalAck(false);
+    expect(getDiscoverGlobalAck()).toBe(false);
+  } finally {
+    set.mockRestore();
+    remove.mockRestore();
+  }
+  setDiscoverGlobalAck(false);
+  expect(getDiscoverGlobalAck()).toBe(false);
+});

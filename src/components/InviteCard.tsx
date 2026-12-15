@@ -11,7 +11,7 @@ export const INVITE_CARD_FRAME =
 export function CommunityInitials({ name }: { name: string }) {
   return (
     <div className="size-12 shrink-0 rounded-2xl bg-gradient-to-br from-primary/25 to-base-300 flex items-center justify-center font-bold text-lg" aria-hidden="true">
-      {name.slice(0, 2).toUpperCase()}
+      {[...name].slice(0, 2).join("").toUpperCase()}
     </div>
   );
 }

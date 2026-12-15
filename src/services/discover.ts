@@ -141,6 +141,8 @@ export const AUTHORS_PER_FILTER = 300;
 export const IDS_PER_DELETION_FILTER = 100;
 /** A subscriber arriving this long (seconds) after the window's top last moved moves it to now. */
 export const HEAD_REFRESH_S = 60;
+/** How long each scope's feed outlives its last subscriber by default (ms). */
+export const DEFAULT_KEEP_ALIVE_MS: Readonly<Record<DiscoverScope, number>> = { network: 30_000, global: 0 };
 const DELETION_KIND = 5;
 const DELETION_TIMEOUT_MS = 10_000;
 const BUNDLE_RETRY_MS = [60_000, 300_000];
@@ -164,8 +166,11 @@ export interface DiscoverDeps {
   now: () => number;
   /** Coalesces store and resolver updates, and batches deletion lookups. Default 100 ms. */
   batchMs?: number;
-  /** How long a feed outlives its last subscriber. Default 30 s; 0 stops at once. */
-  keepAliveMs?: number;
+  /**
+   * How long a feed outlives its last subscriber, for every scope or per scope; 0 stops at once.
+   * Default 30 s for Network and 0 for Global, which resolves strangers' bundles and so must not linger.
+   */
+  keepAliveMs?: number | Partial<Record<DiscoverScope, number>>;
   /** Delays before resolving a `missing`/`invalid` bundle again; the last repeats. Default 1 min, 5 min. */
   bundleRetryMs?: readonly number[];
   /** Delays before retrying a failed deletion lookup; the last repeats. Default 30 s, 2 min, 5 min. */
@@ -289,7 +294,11 @@ type Parsed = Pick<DiscoverListing, "link" | "linkSigner"> | null;
 
 export function createDiscoverService(deps: DiscoverDeps) {
   const batchMs = deps.batchMs ?? 100;
-  const keepAliveMs = deps.keepAliveMs ?? 30_000;
+  const keepAlive = (scope: DiscoverScope) => {
+    const option = deps.keepAliveMs;
+    if (typeof option === "number") return option;
+    return option?.[scope] ?? DEFAULT_KEEP_ALIVE_MS[scope];
+  };
   const bundleRetryMs = deps.bundleRetryMs ?? BUNDLE_RETRY_MS;
   const deletionRetryMs = deps.deletionRetryMs ?? DELETION_RETRY_MS;
   const feeds = new Map<DiscoverScope, DiscoverFeed>();
@@ -726,6 +735,7 @@ export function createDiscoverService(deps: DiscoverDeps) {
     const existing = feeds.get(scope);
     if (existing) return existing;
     let current: Session | undefined;
+    const keepAliveMs = keepAlive(scope);
     const shared$ = deps.activePubkey$.pipe(
       distinctUntilChanged(),
       switchMap((viewer) => session(scope, viewer, (s) => {

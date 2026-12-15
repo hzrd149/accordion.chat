@@ -31,6 +31,7 @@ import {
   listingKey,
   listingStanding,
   localInviteLink,
+  outsideNetworkGraph,
   pickListings,
   sharerRank,
   streamAuthors,
@@ -526,5 +527,27 @@ describe("localInviteLink", () => {
   it("keeps a bare link and leaves junk unchanged", () => {
     expect(localInviteLink(bareA)).toBe(bareA);
     expect(localInviteLink("not a link")).toBe("not a link");
+  });
+});
+
+describe("outsideNetworkGraph", () => {
+  const viewer = "a".repeat(64);
+  const graph = { root: viewer };
+
+  it("tags nothing while a first crawl is still filling the graph", () => {
+    expect(outsideNetworkGraph("global", viewer, graph, { state: "loading" })).toBeUndefined();
+    expect(outsideNetworkGraph("global", viewer, graph, { state: "restoring" })).toBeUndefined();
+    expect(outsideNetworkGraph("global", viewer, graph, undefined)).toBeUndefined();
+  });
+
+  it("tags against a complete or restored graph", () => {
+    expect(outsideNetworkGraph("global", viewer, graph, { state: "ready" })).toBe(graph);
+    expect(outsideNetworkGraph("global", viewer, graph, { state: "loading", updatedAt: 1 })).toBe(graph);
+  });
+
+  it("tags nothing outside Global or for another account's graph", () => {
+    expect(outsideNetworkGraph("network", viewer, graph, { state: "ready" })).toBeUndefined();
+    expect(outsideNetworkGraph("global", "b".repeat(64), graph, { state: "ready" })).toBeUndefined();
+    expect(outsideNetworkGraph("global", undefined, graph, { state: "ready" })).toBeUndefined();
   });
 });

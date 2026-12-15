@@ -15,6 +15,7 @@ const feed = vi.hoisted(() => ({
   scopes: [] as string[],
   loadOlder: vi.fn(),
   graph: undefined as unknown,
+  status: undefined as unknown,
   ensure: vi.fn(async () => {}),
 }));
 vi.mock("../src/hooks/use-discover", () => ({
@@ -27,12 +28,13 @@ vi.mock("../src/hooks/use-discover", () => ({
   },
 }));
 vi.mock("../src/services/social-graph", () => ({
-  socialGraph$: {},
+  socialGraph$: { name: "graph" },
+  socialGraphStatus$: { name: "status" },
   ensureSocialGraph: feed.ensure,
   isInNetwork: (view: SocialGraphView | undefined, pubkey: string) => !!view && (pubkey === view.root || view.network.has(pubkey)),
 }));
 vi.mock("applesauce-react/hooks", () => ({
-  use$: () => feed.graph,
+  use$: (source: { name?: string }) => (source?.name === "status" ? feed.status : feed.graph),
   useActiveAccount: () => ({ pubkey: VIEWER }),
 }));
 vi.mock("../src/components/User", () => ({ UserAvatar: () => null, UserName: ({ pubkey }: { pubkey: string }) => pubkey.slice(0, 4) }));
@@ -74,6 +76,7 @@ beforeEach(() => {
   feed.states = {};
   feed.scopes = [];
   feed.graph = undefined;
+  feed.status = undefined;
   feed.loadOlder.mockClear();
   feed.ensure.mockClear();
   host = document.createElement("div");
@@ -191,6 +194,7 @@ describe("DiscoverView", () => {
     expect(feed.ensure).toHaveBeenCalledWith(VIEWER);
 
     feed.graph = { root: VIEWER, network: new Set([VIEWER, FRIEND]), muted: new Set() };
+    feed.status = { state: "ready" };
     await act(async () => root.unmount());
     root = createRoot(host);
     await render("/discover?scope=global");
@@ -198,6 +202,58 @@ describe("DiscoverView", () => {
       .filter((el) => el.textContent?.includes("Outside your network"))
       .map((el) => el.getAttribute("aria-label"));
     expect(tagged).toEqual(["View Beta"]);
+  });
+
+  it("tags nothing while the first crawl is still filling the graph", async () => {
+    localStorage.setItem(DISCOVER_GLOBAL_ACK_KEY, "1");
+    feed.states.global = { cards: [card("Alpha", FRIEND), card("Beta", STRANGER)] };
+    feed.graph = { root: VIEWER, network: new Set([VIEWER]), muted: new Set() };
+    feed.status = { state: "loading" };
+    await render("/discover?scope=global");
+    expect(host.querySelectorAll("[data-discover-card]")).toHaveLength(2);
+    expect(host.textContent).not.toContain("Outside your network");
+
+    // A restored snapshot is complete even while a refresh crawl runs.
+    feed.status = { state: "loading", updatedAt: 1 };
+    await render("/discover?scope=global");
+    expect(host.textContent).toContain("Outside your network");
+  });
+
+  it("does not claim an empty network while it is still loading", async () => {
+    feed.states.network = { graphLoading: true };
+    await render();
+    expect(host.textContent).toContain("Loading your network");
+    expect(host.textContent).not.toContain("No communities yet");
+  });
+
+  it("pages from the scroll sentinel only while idle and not exhausted", async () => {
+    const live = new Set<{ fire: () => void }>();
+    vi.stubGlobal("IntersectionObserver", class {
+      private callback: (entries: { isIntersecting: boolean }[]) => void;
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) { this.callback = callback; }
+      observe() { live.add(this); }
+      disconnect() { live.delete(this); }
+      fire() { this.callback([{ isIntersecting: true }]); }
+    });
+    const show = () => act(async () => { for (const observer of [...live]) observer.fire(); });
+
+    feed.states.network = { cards: [card("Alpha", FRIEND)], exhausted: true };
+    await render();
+    expect(live.size).toBe(0);
+    feed.states.network = { cards: [card("Alpha", FRIEND)], loading: true, exhausted: false };
+    await render();
+    expect(live.size).toBe(0);
+
+    feed.states.network = { cards: [card("Alpha", FRIEND)], exhausted: false };
+    await render();
+    await show();
+    await show();
+    expect(feed.loadOlder).toHaveBeenCalledTimes(1);
+    // The feed grew: the sentinel re-arms and pages again while it stays visible.
+    feed.states.network = { cards: [card("Alpha", FRIEND), card("Beta", FRIEND)], exhausted: false };
+    await render();
+    await show();
+    expect(feed.loadOlder).toHaveBeenCalledTimes(2);
   });
 
   it("opens the Join modal with the link's host removed, or navigates once joined", async () => {

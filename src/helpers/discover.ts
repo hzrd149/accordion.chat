@@ -419,6 +419,24 @@ export function inNetwork(
 }
 
 /**
+ * The graph Global cards test sharers against for their "Outside your network"
+ * tag, or undefined while no tag should show: outside Global scope, while the
+ * graph is rooted at someone else, and while it is incomplete. A first crawl
+ * publishes a graph that fills batch by batch, so it counts as complete only
+ * once its status is `ready` or a restored snapshot dates it (`updatedAt`);
+ * tagging earlier would flag nearly every card.
+ */
+export function outsideNetworkGraph<G extends { root: string }>(
+  scope: "network" | "global",
+  viewer: string | undefined,
+  graph: G | undefined,
+  status: { state: string; updatedAt?: number } | undefined,
+): G | undefined {
+  if (scope !== "global" || !viewer || !graph || graph.root !== viewer || !status) return undefined;
+  return status.state === "ready" || status.updatedAt !== undefined ? graph : undefined;
+}
+
+/**
  * Discover's client-side search: cards whose bundle name or description
  * contains every whitespace-separated term of `query`, case-insensitively.
  * An empty query keeps every card (and the same array).

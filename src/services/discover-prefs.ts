@@ -8,15 +8,17 @@
 export const DISCOVER_GLOBAL_ACK_KEY = "accordion:discover-global-ack";
 export const DISCOVER_GLOBAL_ACK_EVENT = "accordion:discoverglobalack";
 
-// Where storage is unavailable the acknowledgment lasts for this page only.
+// Where a write fails (no storage, private mode, over quota) the acknowledgment lasts for this page
+// only, and wins over whatever storage still reads.
 let unstored: boolean | undefined;
 
 /** Whether the Global warning has been acknowledged on this device. */
 export function getDiscoverGlobalAck(): boolean {
+  if (unstored !== undefined) return unstored;
   try {
     return localStorage.getItem(DISCOVER_GLOBAL_ACK_KEY) === "1";
   } catch {
-    return unstored ?? false;
+    return false;
   }
 }
 

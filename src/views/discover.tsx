@@ -1,14 +1,15 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { Compass, Search } from "lucide-react";
 import { useDiscover } from "../hooks/use-discover";
 import { useDiscoverGlobalAck } from "../hooks/use-discover-global-ack";
+import { useAutoPage } from "../hooks/use-auto-page";
 import { getDiscoverGlobalAck, setDiscoverGlobalAck } from "../services/discover-prefs";
 import type { DiscoverCard, DiscoverScope } from "../services/discover";
-import { ensureSocialGraph, isInNetwork, socialGraph$ } from "../services/social-graph";
-import { filterDiscoverCards, localInviteLink } from "../helpers/discover";
+import { ensureSocialGraph, isInNetwork, socialGraph$, socialGraphStatus$ } from "../services/social-graph";
+import { filterDiscoverCards, localInviteLink, outsideNetworkGraph } from "../helpers/discover";
 import { ConfirmModal, JoinModal } from "../components/modals";
 import { CommunityInitials } from "../components/InviteCard";
 import { UserAvatar, UserName } from "../components/User";
@@ -37,9 +38,8 @@ export function DiscoverView({ mobileNav }: { mobileNav: ReactNode }) {
   const { cards, pending, loading, exhausted, graphLoading, graphError, loadOlder } = useDiscover(scope);
   const shown = filterDiscoverCards(cards, query);
 
-  // Global cards from outside the viewer's network carry a tag; only once the graph is known.
-  const graph = use$(socialGraph$);
-  const network = scope === "global" && graph && graph.root === viewer ? graph : undefined;
+  // Global cards from outside the viewer's network carry a tag; only once the graph is complete.
+  const network = outsideNetworkGraph(scope, viewer, use$(socialGraph$), use$(socialGraphStatus$));
   useEffect(() => {
     if (scope === "global" && viewer) void ensureSocialGraph(viewer);
   }, [scope, viewer]);
@@ -57,25 +57,17 @@ export function DiscoverView({ mobileNav }: { mobileNav: ReactNode }) {
     else setAsking(true);
   }
 
-  // Infinite scroll: re-observed whenever the feed changes, so a sentinel that stays visible keeps paging.
-  const scroller = useRef<HTMLDivElement>(null);
-  const sentinel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const target = sentinel.current;
-    if (!target || loading || exhausted || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) loadOlder();
-    }, { root: scroller.current, rootMargin: "600px" });
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [loadOlder, loading, exhausted, cards.length, shown.length, pending]);
+  // Infinite scroll, re-armed whenever the feed changes; a search pages only a few steps per query.
+  const { scroller, sentinel } = useAutoPage({
+    loadOlder, loading, exhausted, query: query.trim(), rearm: `${cards.length}:${shown.length}:${pending}`,
+  });
 
   const openCard = useCallback((card: DiscoverCard) => {
     if (card.joined) navigate(`/c/${card.cid}`);
     else setJoinLink(localInviteLink(card.link));
   }, [navigate]);
 
-  const empty = cards.length === 0 && pending === 0 && !loading;
+  const empty = cards.length === 0 && pending === 0 && !loading && !(scope === "network" && graphLoading);
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-base-100">
