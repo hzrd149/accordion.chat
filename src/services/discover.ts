@@ -45,11 +45,9 @@
  * listings show meanwhile).
  */
 import type { InviteBundle } from "@applesauce/concord";
-import { isInviteBundleExpired, STOCK_RELAYS } from "@applesauce/concord/helpers";
+import { isInviteBundleExpired } from "@applesauce/concord/helpers";
 import type { EventStore } from "applesauce-core";
 import { matchFilter, type Filter, type NostrEvent } from "applesauce-core/helpers";
-import { normalizeRelayUrl } from "applesauce-core/helpers/relays";
-import { castUser } from "applesauce-common/casts";
 import { createTimelineLoader, type TimelineStatus, type TimelineWindow } from "applesauce-loaders/loaders";
 import type { TimelessFilter } from "applesauce-loaders";
 import {
@@ -60,6 +58,7 @@ import {
 import {
   chunk, DISCOVER_LISTING_KIND, listingFromEvent, listingKey, listingStanding, pickListings, type DiscoverListing,
 } from "../helpers/discover";
+import { discoverRelays$ } from "../helpers/discover-relays";
 import { accounts, cacheRequest, eventStore, pool } from "../nostr";
 import { concordClient$ } from "./concord";
 import type { BundleState } from "./invite-bundles";
@@ -179,21 +178,6 @@ export interface DiscoverDeps {
   relayRetryMs?: number;
   /** How long a relay may stay silent before its request fails (ms). Default 10 s. */
   relayTimeoutMs?: number;
-}
-
-/** A relay list normalised and deduplicated; unparseable URLs are dropped. */
-export function relaySet(...lists: readonly (readonly string[])[]): string[] {
-  const out = new Set<string>();
-  for (const list of lists) {
-    for (const relay of list) {
-      try {
-        out.add(normalizeRelayUrl(relay));
-      } catch {
-        // Not a relay URL.
-      }
-    }
-  }
-  return [...out].sort();
 }
 
 const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
@@ -773,22 +757,12 @@ export function createDiscoverService(deps: DiscoverDeps) {
   return { createDiscoverFeed };
 }
 
-/** Stock relays plus the viewer's own NIP-65 relays (any marker). Own relays are trusted: no `filterRelays`. */
-function discoverRelays$(pubkey: string | undefined): Observable<string[]> {
-  if (!pubkey) return of(relaySet(STOCK_RELAYS));
-  const user = castUser(pubkey, eventStore);
-  return combineLatest([
-    user.outboxes$.pipe(startWith(undefined)),
-    user.inboxes$.pipe(startWith(undefined)),
-  ]).pipe(map(([outboxes, inboxes]) => relaySet(STOCK_RELAYS, outboxes ?? [], inboxes ?? [])));
-}
-
 const service = createDiscoverService({
   pool,
   eventStore,
   cache: cacheRequest,
   activePubkey$: accounts.active$.pipe(map((account) => account?.pubkey)),
-  relays$: discoverRelays$,
+  relays$: (pubkey) => discoverRelays$(pubkey, eventStore),
   socialGraph$,
   socialGraphStatus$,
   ensureSocialGraph,

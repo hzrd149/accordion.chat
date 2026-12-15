@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, CopyPlus, Copy, Link2, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
-import { use$ } from "applesauce-react/hooks";
+import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { PERM } from "@applesauce/concord";
 import type { ChannelView, ConcordCommunity, ConcordInviteLink } from "@applesauce/concord";
 import { useConcord } from "../hooks/use-concord";
@@ -19,6 +19,7 @@ import {
 } from "../components/invite-links";
 import type { InviteDraft } from "../components/invite-links";
 import { DiscoverListingToggle } from "./community-discover-listing";
+import { unlistRevokedLinks } from "../services/discover-listings";
 
 const NO_INVITES: ConcordInviteLink[] = [];
 const NO_CHANNELS: ChannelView[] = [];
@@ -70,6 +71,7 @@ export function useCanManageInvites(cid: string): boolean {
  */
 export function InvitesPage({ cid }: { cid: string }) {
   const client = useConcord();
+  const account = useActiveAccount();
   const community = useCommunity(cid);
   const entries = use$(client.invites.entries$) ?? NO_INVITES;
   const canCreate = use$(() => community?.can$(PERM.CREATE_INVITE), [community]) ?? false;
@@ -137,12 +139,21 @@ export function InvitesPage({ cid }: { cid: string }) {
   async function revokeAll(links: ConcordInviteLink[]) {
     // Sequential: each revoke rewrites the same Invite List and Registry entity.
     const failed: string[] = [];
+    const revoked: ConcordInviteLink[] = [];
     for (const link of links) {
       try {
         await client.invites.revoke(link.token);
+        revoked.push(link);
       } catch (e) {
         failed.push(`${link.label || "Untitled link"}: ${(e as Error).message}`);
       }
+    }
+    // A revoked Discover link's listings would only show a dead card.
+    if (account) {
+      await unlistRevokedLinks(account.signer, account.pubkey, revoked).then(
+        (result) => { if (result?.rejected.length) toastError(`Still listed in Discover on ${plural(result.rejected.length, "relay")}`); },
+        (e) => toastError(e),
+      );
     }
     if (failed.length) throw new Error(`Couldn't revoke ${plural(failed.length, "link")}. ${failed.join("; ")}`);
     toastSuccess(links.length === 1 ? "Invite link revoked" : `${plural(links.length, "invite link")} revoked`);

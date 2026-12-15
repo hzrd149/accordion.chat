@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { filter, firstValueFrom, Observable } from "rxjs";
+import { debounceTime, filter, firstValueFrom, Observable } from "rxjs";
 import { EventStore } from "applesauce-core";
 import { matchFilter, type EventTemplate, type Filter, type NostrEvent } from "applesauce-core/helpers";
 import { buildInviteLink, newInviteToken, STOCK_RELAYS } from "@applesauce/concord/helpers";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import type { ISigner } from "applesauce-signers";
+import { foldListings } from "../helpers/discover";
 
 vi.mock("../nostr", () => ({ pool: {}, eventStore: {} }));
 
 const { createDiscoverListingsService, myDeletionFilters, myListingFilters } = await import("./discover-listings");
+const { discoverRelays$ } = await import("../helpers/discover-relays");
 const relaySet = (...lists: string[][]) => [...new Set(lists.flat().map((r) => new URL(r).href))].sort();
 
 const sk = generateSecretKey();
@@ -21,7 +23,8 @@ const link = () => {
 const now = () => Math.floor(Date.now() / 1000);
 const sign = (t: EventTemplate) => finalizeEvent(t, sk);
 
-function setup(relayEvents: NostrEvent[] = [], accept = true) {
+/** `accept`: every relay accepts, none does, or a set of relays refuses. */
+function setup(relayEvents: NostrEvent[] = [], accept: boolean | { reject: string[] } = true) {
   const store = new EventStore();
   const requests: { relays: string[]; filters: Filter[] }[] = [];
   const published: { relays: string[]; event: NostrEvent }[] = [];
@@ -33,10 +36,11 @@ function setup(relayEvents: NostrEvent[] = [], accept = true) {
     }),
     publish: async (relays: string[], event: NostrEvent) => {
       published.push({ relays, event });
-      return [{ from: relays[0], ok: accept, message: accept ? "" : "blocked" }];
+      if (typeof accept === "boolean") return [{ from: relays[0], ok: accept, message: accept ? "" : "blocked" }];
+      return relays.map((from) => ({ from, ok: !accept.reject.includes(from), message: "" }));
     },
   };
-  const service = createDiscoverListingsService({ pool, eventStore: store });
+  const service = createDiscoverListingsService({ pool, eventStore: store, relayListTimeoutMs: 20 });
   return { store, requests, published, service };
 }
 
@@ -71,9 +75,33 @@ describe("myListings$", () => {
   it("reads and publishes on your own NIP-65 relays too", async () => {
     const { service, store, published } = setup();
     store.add(sign({ kind: 10002, content: "", tags: [["r", "wss://mine.test", "write"]], created_at: now() - 50 }));
-    expect(service.relaysFor(ME)).toEqual(relaySet(STOCK_RELAYS, ["wss://mine.test"]));
+    expect(await service.relaysFor(ME)).toEqual(relaySet(STOCK_RELAYS, ["wss://mine.test"]));
     await service.publishListing(signer, ME, link());
     expect(published[0].relays).toEqual(relaySet(STOCK_RELAYS, ["wss://mine.test"]));
+  });
+
+  it("reads again on your relays once your relay list arrives", async () => {
+    const { service, store, requests } = setup();
+    const sub = service.myListings$(ME).subscribe();
+    await settled(service);
+    expect(requests.at(-1)!.relays).toEqual(relaySet(STOCK_RELAYS));
+    store.add(sign({ kind: 10002, content: "", tags: [["r", "wss://late.test"]], created_at: now() - 50 }));
+    await new Promise((r) => setTimeout(r, 10));
+    await settled(service);
+    expect(requests.at(-1)!.relays).toEqual(relaySet(STOCK_RELAYS, ["wss://late.test"]));
+    sub.unsubscribe();
+  });
+
+  it("publishes to the very set Discover reads from", async () => {
+    const { service, store, requests, published } = setup();
+    store.add(sign({ kind: 10002, content: "", tags: [["r", "wss://out.test", "write"], ["r", "wss://in.test", "read"]], created_at: now() - 50 }));
+    await settled(service);
+    await service.publishListing(signer, ME, link());
+    // The settled value: the stream emits once per mailbox as they arrive synchronously.
+    const discoverReads = await firstValueFrom(discoverRelays$(ME, store).pipe(debounceTime(0)));
+    expect(discoverReads).toEqual(relaySet(STOCK_RELAYS, ["wss://out.test", "wss://in.test"]));
+    expect(requests[0].relays).toEqual(discoverReads);
+    expect(published[0].relays).toEqual(discoverReads);
   });
 });
 
@@ -85,8 +113,9 @@ describe("publishing", () => {
     expect(event).toMatchObject({ kind: 3314, content: l, tags: [], pubkey: ME });
     expect((await settled(service)).listings.map((x) => x.event.id)).toEqual([event.id]);
 
-    const deletion = await service.unlist(signer, ME, [event.id]);
+    const { event: deletion, rejected } = await service.unlist(signer, ME, [event.id]);
     expect(deletion.tags).toEqual([["e", event.id], ["k", "3314"]]);
+    expect(rejected).toEqual([]);
     expect(published.map((p) => p.event.kind)).toEqual([3314, 5]);
     expect((await settled(service)).listings).toEqual([]);
   });
@@ -97,11 +126,47 @@ describe("publishing", () => {
     expect(store.getByFilters({ kinds: [3314] })).toHaveLength(0);
   });
 
+  it("reports the relays that refused a deletion, and retries only those", async () => {
+    const refusing = relaySet(STOCK_RELAYS)[0];
+    const { service, published } = setup([], { reject: [refusing] });
+    const event = await service.publishListing(signer, ME, link());
+    const result = await service.unlist(signer, ME, [event.id]);
+    expect(result.rejected).toEqual([refusing]);
+    const retried = await service.retryUnlist(signer, ME, result);
+    expect(published.at(-1)).toEqual({ relays: [refusing], event: result.event });
+    expect(retried.rejected).toEqual([refusing]);
+  });
+
   it("refuses non-links and empty unlists", async () => {
     const { service, published } = setup();
     await expect(service.publishListing(signer, ME, "hello")).rejects.toThrow();
     await expect(service.unlist(signer, ME, [])).rejects.toThrow();
     expect(published).toHaveLength(0);
     expect(myDeletionFilters(ME, [])).toEqual([]);
+  });
+});
+
+describe("unlistLinks", () => {
+  it("unlists every copy of revoked Discover links, and nothing else", async () => {
+    const discover = link();
+    const other = link();
+    const signerOf = (l: string) => {
+      const listing = foldListings([sign({ kind: 3314, content: l, tags: [], created_at: now() - 10 })])[0];
+      return listing.linkSigner;
+    };
+    const old = sign({ kind: 3314, content: discover, tags: [], created_at: now() - 300 });
+    const fresh = sign({ kind: 3314, content: discover, tags: [], created_at: now() - 200 });
+    const kept = sign({ kind: 3314, content: other, tags: [], created_at: now() - 200 });
+    const { service, published } = setup([old, fresh, kept]);
+
+    const none = await service.unlistLinks(signer, ME, [{ label: "Friends", signerPubkey: signerOf(other) }]);
+    expect(none).toBeUndefined();
+    const result = await service.unlistLinks(signer, ME, [
+      { label: "Discover", signerPubkey: signerOf(discover) },
+      { label: "Friends", signerPubkey: signerOf(other) },
+    ]);
+    expect(result!.event.tags).toEqual([["e", fresh.id], ["e", old.id], ["k", "3314"]]);
+    expect(published).toHaveLength(1);
+    expect((await settled(service)).listings.map((l) => l.event.id)).toEqual([kept.id]);
   });
 });

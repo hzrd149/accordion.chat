@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ConcordInviteLink } from "@applesauce/concord";
-import { buildInviteLink, newInviteToken } from "@applesauce/concord/helpers";
+import { buildInviteBundle, buildInviteLink, newInviteToken } from "@applesauce/concord/helpers";
 import type { NostrEvent } from "applesauce-core/helpers";
-import { generateSecretKey, getPublicKey } from "nostr-tools";
-import { buildListing, buildListingDeletion, foldListings } from "./discover";
-import { communityListings, discoverShareAccess, inviteLive, pickDiscoverLink } from "./discover-share";
+import { generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
+import { buildListing, buildListingDeletion, foldListings, listingAuthorized, listingStanding } from "./discover";
+import {
+  communityListings, DISCOVER_LABEL, discoverShareAccess, inviteListReady, inviteLive, isPrivateHost, pickDiscoverLink,
+  publicInviteBase,
+} from "./discover-share";
 
 const NOW = 1_800_000_000;
 const CID = "c".repeat(64);
@@ -23,6 +26,7 @@ function invite(extra: Partial<ConcordInviteLink> = {}): ConcordInviteLink {
     createdAt: NOW - 1000 + n,
     epoch: 2,
     revoked: false,
+    label: DISCOVER_LABEL,
     ...extra,
   };
 }
@@ -52,6 +56,14 @@ describe("pickDiscoverLink", () => {
     expect(pickDiscoverLink(candidates, CID, 2, NOW)).toBeUndefined();
     const ok = invite({ channels: [] });
     expect(pickDiscoverLink([...candidates, ok], CID, 2, NOW)).toBe(ok);
+  });
+
+  it("reuses only links minted for Discover", () => {
+    const privateLink = invite({ label: "Friends" });
+    const unlabelled = invite({ label: undefined });
+    expect(pickDiscoverLink([privateLink, unlabelled], CID, 2, NOW)).toBeUndefined();
+    const discover = invite({ createdAt: NOW - 900 });
+    expect(pickDiscoverLink([privateLink, unlabelled, discover], CID, 2, NOW)).toBe(discover);
   });
 
   it("treats a missing epoch as 0", () => {
@@ -86,7 +98,25 @@ describe("communityListings", () => {
     expect(mine.all.map((l) => l.linkSigner).sort()).toEqual([live.signerPubkey, revoked.signerPubkey].sort());
     expect(mine.live.map((l) => l.linkSigner)).toEqual([live.signerPubkey]);
     expect(mine.live[0].copies).toHaveLength(1);
+    expect(mine.stale.map((l) => l.linkSigner)).toEqual([revoked.signerPubkey]);
     expect(mine.liveInvites).toEqual([live]);
+  });
+
+  it("offers only Discover-labelled links for revoking", () => {
+    const privateLink = invite({ label: "Friends" });
+    const mine = communityListings(foldListings([listingEvent(privateLink.url)]), [privateLink], CID, 2, NOW);
+    expect(mine.live).toHaveLength(1);
+    expect(mine.liveInvites).toEqual([]);
+  });
+
+  it("collects listings of dead links as stale: revoked, expired or from an old epoch", () => {
+    const live = invite();
+    const dead = [invite({ revoked: true }), invite({ expiresAt: NOW - 1 }), invite({ epoch: 1 })];
+    const listings = foldListings([live, ...dead].map((i) => listingEvent(i.url)));
+    const mine = communityListings(listings, [live, ...dead], CID, 2, NOW);
+    expect(mine.all).toHaveLength(4);
+    expect(mine.live.map((l) => l.linkSigner)).toEqual([live.signerPubkey]);
+    expect(mine.stale.map((l) => l.linkSigner).sort()).toEqual(dead.map((i) => i.signerPubkey).sort());
   });
 
   it("does not count a link from an older epoch as live", () => {
@@ -94,6 +124,7 @@ describe("communityListings", () => {
     const mine = communityListings(foldListings([listingEvent(stale.url)]), [stale], CID, 2, NOW);
     expect(mine.all).toHaveLength(1);
     expect(mine.live).toHaveLength(0);
+    expect(mine.stale).toHaveLength(1);
   });
 
   it("honours your deletions", () => {
@@ -135,5 +166,61 @@ describe("listing events", () => {
     expect(buildListingDeletion(["a", "b", "a"], NOW)).toEqual({
       kind: 5, content: "", tags: [["e", "a"], ["e", "b"], ["k", "3314"]], created_at: NOW,
     });
+  });
+});
+
+describe("inviteListReady", () => {
+  it("waits for a read or a decrypted list", () => {
+    expect(inviteListReady({ status: {}, list: undefined, readDone: false })).toBe(false);
+    expect(inviteListReady({ status: {}, list: undefined, readDone: true })).toBe(true);
+    expect(inviteListReady({ status: {}, list: { unlocked: false }, readDone: true })).toBe(false);
+    expect(inviteListReady({ status: {}, list: { unlocked: true }, readDone: false })).toBe(true);
+  });
+
+  it("is never ready while the list fails to load or decrypt", () => {
+    const unlocked = { unlocked: true };
+    expect(inviteListReady({ status: { refreshError: new Error("x") }, list: unlocked, readDone: true })).toBe(false);
+    expect(inviteListReady({ status: { unlockError: { eventId: "e", error: new Error("x") } }, list: unlocked, readDone: true }))
+      .toBe(false);
+  });
+});
+
+describe("publicInviteBase", () => {
+  const FALLBACK = "https://accordion.chat";
+
+  it("keeps a public https origin", () => {
+    expect(publicInviteBase("https://armada.buzz", FALLBACK)).toBe("https://armada.buzz");
+    expect(publicInviteBase("https://chat.example.org:8443", FALLBACK)).toBe("https://chat.example.org:8443");
+  });
+
+  it("falls back for plain http, loopback, private and local-only hosts", () => {
+    for (const base of [
+      "http://example.org", "https://localhost:5173", "http://127.0.0.1:5173", "https://10.0.0.5", "https://192.168.1.2",
+      "https://172.20.0.1", "https://169.254.1.1", "https://[::1]:5173", "https://[fd00::1]", "https://box.local",
+      "https://nas", "https://app.localhost", "not a url",
+    ]) expect(publicInviteBase(base, FALLBACK), base).toBe(FALLBACK);
+  });
+
+  it("does not mistake public addresses for private ones", () => {
+    expect(isPrivateHost("172.32.0.1")).toBe(false);
+    expect(isPrivateHost("8.8.8.8")).toBe(false);
+    expect(isPrivateHost("local.example.com")).toBe(false);
+  });
+});
+
+describe("listing authorisation of a minted link", () => {
+  it("accepts a non-owner admin's listing of the link they minted", () => {
+    const owner = getPublicKey(generateSecretKey());
+    const admin = getPublicKey(generateSecretKey());
+    // What `client.invites.create` publishes for an admin: `creator_npub` is the minter's hex key.
+    const bundle = buildInviteBundle({
+      community_id: CID, owner, owner_salt: "00", community_root: "11".repeat(32), root_epoch: 2,
+      channels: [], relays: ["wss://relay.test"], name: "Test",
+    }, { creator_npub: admin, label: DISCOVER_LABEL });
+    expect(listingAuthorized(bundle, admin)).toBe(true);
+    expect(listingStanding(bundle, admin)).toEqual({ communityId: CID, epoch: 2, sharerRank: 2 });
+    expect(listingAuthorized({ ...bundle, creator_npub: nip19.npubEncode(admin) }, admin)).toBe(true);
+    expect(listingAuthorized(bundle, getPublicKey(generateSecretKey()))).toBe(false);
+    expect(listingAuthorized(bundle, owner)).toBe(true);
   });
 });
