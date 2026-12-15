@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
 
-/** Where a context menu opens, and whether a keyboard opened it (then it takes focus). */
+/** Where a context menu opens, and whether a keyboard opened it. */
 export interface ContextMenuAnchor {
   x: number;
   y: number;
@@ -46,6 +46,8 @@ export function useContextMenu() {
       else setAnchor({ x: event.clientX, y: event.clientY, keyboard: false });
     },
     onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
+      // A long press that ended without a click must not swallow a keyboard click.
+      suppressClick.current = false;
       if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
         event.preventDefault();
         openAtTrigger();

@@ -779,7 +779,7 @@ function pinFailed(resolution: PinResolution | undefined): boolean {
 
 const PIN_FAILURE: Record<Exclude<PinResolution, "loading">, string> = {
   revoked: "Invite revoked",
-  missing: "Invite not found",
+  missing: "Invite unavailable",
   invalid: "Invite invalid",
 };
 

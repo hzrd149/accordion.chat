@@ -183,4 +183,83 @@ describe("preview pins service", () => {
     // The retired session writes nothing more.
     expect(storage.setItem).not.toHaveBeenCalled();
   });
+
+  it("refuses to write over stored pins it could not read, and retries the read", async () => {
+    const storage = memoryStorage(serializePreviewPins([{ cid: "old", link: "link-old", name: "Old", pinnedAt: 1 }]));
+    for (let i = 0; i < 3; i++) storage.getItem.mockRejectedValueOnce(new Error("locked"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const client = fakeClient();
+    const session = attachPreviewPins(client, storage);
+    await flush();
+    previews.set("c1", { bundle: { community_id: "c1", name: "One" }, link: "link-1", client });
+    await expect(pinPreview("c1")).rejects.toThrow(/unavailable/);
+    await expect(unpinPreview("old")).rejects.toThrow(/unavailable/);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    // The next write reads again; once that succeeds, older pins survive.
+    await pinPreview("c1");
+    expect(stored(storage).map((pin) => pin.cid)).toEqual(["old", "c1"]);
+    warn.mockRestore();
+    session.unsubscribe();
+  });
+
+  it("waits for a pending read before pinning or unpinning", async () => {
+    const storage = memoryStorage(serializePreviewPins([{ cid: "old", link: "link-old", name: "Old", pinnedAt: 1 }]));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    storage.getItem.mockImplementationOnce(async (key: string) => {
+      await gate;
+      return storage.values.get(key) ?? null;
+    });
+    const client = fakeClient();
+    const session = attachPreviewPins(client, storage);
+    previews.set("c1", { bundle: { community_id: "c1", name: "One" }, link: "link-1", client });
+    const pinning = pinPreview("c1");
+    const unpinning = unpinPreview("old");
+    await flush();
+    expect(storage.setItem).not.toHaveBeenCalled();
+    release();
+    await Promise.all([pinning, unpinning]);
+    expect(stored(storage).map((pin) => pin.cid)).toEqual(["c1"]);
+    expect(storage.getItem).toHaveBeenCalledTimes(1);
+    session.unsubscribe();
+  });
+
+  it("ignores a reopen that resolves after the pin was removed", async () => {
+    const storage = memoryStorage(serializePreviewPins([{ cid: "c1", link: "link-1", name: "One", pinnedAt: 1 }]));
+    const session = attachPreviewPins(fakeClient(), storage);
+    await flush();
+    openPinnedPreview("c1");
+    await unpinPreview("c1");
+    resolutions[0].results.next({ status: "ready", bundle: bundle("c1"), expired: false });
+    expect(opened).toHaveLength(0);
+    let resolution: unknown = "unset";
+    previewPins$.subscribe((value) => { resolution = value.resolution.get("c1"); }).unsubscribe();
+    expect(resolution).toBeUndefined();
+    expect(storage.values.has(PREVIEW_PINS_KEY)).toBe(false);
+    session.unsubscribe();
+  });
+
+  it("drops a write that was queued before the session closed", async () => {
+    const storage = memoryStorage();
+    let release!: () => void;
+    storage.setItem.mockImplementationOnce((key: string, value: string) => new Promise<void>((resolve) => {
+      release = () => { storage.values.set(key, value); resolve(); };
+    }));
+    const client = fakeClient();
+    const session = attachPreviewPins(client, storage);
+    previews.set("c1", { bundle: { community_id: "c1", name: "One" }, link: "link-1", client });
+    previews.set("c2", { bundle: { community_id: "c2", name: "Two" }, link: "link-2", client });
+    const first = pinPreview("c1");
+    await flush();
+    const second = pinPreview("c2");
+    await flush();
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    session.unsubscribe();
+    release();
+    await Promise.all([first, second]);
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
+    expect(storage.removeItem).not.toHaveBeenCalled();
+    expect(stored(storage).map((pin) => pin.cid)).toEqual(["c1"]);
+  });
 });

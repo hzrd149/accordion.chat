@@ -32,7 +32,10 @@ interface Session {
   client: ConcordClient;
   storage: PinStorage;
   active: boolean;
-  ready: Promise<void>;
+  /** Whether the stored pins were read; until then nothing may be written over them. */
+  loaded: boolean;
+  /** The read in progress, if any. */
+  loading?: Promise<void>;
   lane: Promise<void>;
   resolving: Map<string, Subscription>;
 }
@@ -51,11 +54,16 @@ function update(owner: Session, change: (pins: Map<string, PreviewPin>, resoluti
 }
 
 function persist(owner: Session) {
-  if (!owner.active) return owner.lane;
+  // Never write a snapshot that did not start from the stored pins.
+  if (!owner.active || !owner.loaded) return owner.lane;
   const pins = [...state.value.pins.values()];
-  owner.lane = owner.lane.then(() => pins.length
-    ? owner.storage.setItem(PREVIEW_PINS_KEY, serializePreviewPins(pins))
-    : owner.storage.removeItem(PREVIEW_PINS_KEY)).then(() => undefined, (error: unknown) => {
+  owner.lane = owner.lane.then(() => {
+    // The session may have closed (and its storage with it) while this write queued.
+    if (!owner.active) return;
+    return pins.length
+      ? owner.storage.setItem(PREVIEW_PINS_KEY, serializePreviewPins(pins))
+      : owner.storage.removeItem(PREVIEW_PINS_KEY);
+  }).then(() => undefined, (error: unknown) => {
     console.warn("Could not save pinned previews", error);
   });
   return owner.lane;
@@ -66,8 +74,39 @@ function stopResolving(owner: Session, cid: string) {
   owner.resolving.delete(cid);
 }
 
+/** Reads the stored pins, joining a read already in flight. */
+function load(owner: Session): Promise<void> {
+  if (owner.loaded) return Promise.resolve();
+  if (owner.loading) return owner.loading;
+  const attempt: Promise<void> = Promise.resolve()
+    .then(() => owner.storage.getItem(PREVIEW_PINS_KEY))
+    .then((stored) => {
+      if (session !== owner) return;
+      owner.loaded = true;
+      update(owner, (pins) => {
+        for (const pin of parsePreviewPins(stored)) if (!pins.has(pin.cid)) pins.set(pin.cid, pin);
+      });
+      dropJoined(owner);
+    })
+    .finally(() => {
+      if (owner.loading === attempt) owner.loading = undefined;
+    });
+  owner.loading = attempt;
+  return attempt;
+}
+
+/** Waits for the stored pins, reading again if the last read failed; rejects if they stay unreadable. */
+async function ensureLoaded(owner: Session): Promise<void> {
+  await owner.loading?.catch(() => undefined);
+  if (!owner.loaded && session === owner) {
+    await load(owner).catch((error: unknown) => console.warn("Could not load pinned previews", error));
+  }
+  if (!owner.loaded && session === owner) throw new Error("Pinned previews are unavailable");
+}
+
 /** A joined community needs no pin: drop it silently. */
 function dropJoined(owner: Session) {
+  if (!owner.loaded) return;
   const joined = [...state.value.pins.keys()].filter((cid) => owner.client.getCommunity(cid));
   if (!joined.length) return;
   for (const cid of joined) stopResolving(owner, cid);
@@ -84,19 +123,15 @@ function dropJoined(owner: Session) {
 export function attachPreviewPins(client: ConcordClient, storage: PinStorage): Subscription {
   for (const cid of session?.resolving.keys() ?? []) stopResolving(session!, cid);
   if (session) session.active = false;
-  const owner: Session = { client, storage, active: true, ready: Promise.resolve(), lane: Promise.resolve(), resolving: new Map() };
+  const owner: Session = {
+    client, storage, active: true, loaded: false, lane: Promise.resolve(), resolving: new Map(),
+  };
   session = owner;
   state.next({ ...empty(), client });
   // Never let a storage failure break the Concord session that attaches pins.
-  owner.ready = Promise.resolve().then(() => storage.getItem(PREVIEW_PINS_KEY)).then((stored) => {
-    if (session !== owner) return;
-    update(owner, (pins) => {
-      for (const pin of parsePreviewPins(stored)) pins.set(pin.cid, pin);
-    });
-  }, (error: unknown) => console.warn("Could not load pinned previews", error));
-  owner.lane = owner.ready;
+  const first = load(owner).catch((error: unknown) => console.warn("Could not load pinned previews", error));
   const subscription = new Subscription();
-  void owner.ready.then(() => {
+  void first.then(() => {
     if (session !== owner) return;
     subscription.add(client.communities$.subscribe(() => dropJoined(owner)));
   });
@@ -120,7 +155,7 @@ export function getPreviewPin(cid: string | undefined): PreviewPin | undefined {
 export async function pinPreview(cid: string): Promise<void> {
   const owner = session;
   if (!owner) throw new Error("No account is signed in");
-  await owner.ready;
+  await ensureLoaded(owner);
   const preview = getPreview(cid);
   if (!preview || preview.client !== owner.client) throw new Error("No community preview is open");
   if (!preview.link) throw new Error("This preview has no invite link to pin");
@@ -134,7 +169,7 @@ export async function pinPreview(cid: string): Promise<void> {
 export async function unpinPreview(cid: string): Promise<void> {
   const owner = session;
   if (!owner) return;
-  await owner.ready;
+  await ensureLoaded(owner);
   if (session !== owner || !state.value.pins.has(cid)) return;
   stopResolving(owner, cid);
   update(owner, (pins, resolution) => {

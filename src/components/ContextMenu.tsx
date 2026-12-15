@@ -8,8 +8,8 @@ const MARGIN = 8;
 /**
  * A small actions menu at a point. Rendered into `document.body`: the mobile rail is
  * a transformed, scrolling drawer, which would clip a fixed-position child.
- * Closes on Escape, an outside press, resize or window blur, and hands focus back
- * to its trigger.
+ * Takes focus when it opens. Closes on Escape, an outside press, focus leaving it and
+ * its trigger, scroll, resize or window blur, and hands focus back to its trigger.
  */
 export function ContextMenu({ anchor, label, triggerRef, onClose, children }: {
   anchor: ContextMenuAnchor;
@@ -29,12 +29,20 @@ export function ContextMenu({ anchor, label, triggerRef, onClose, children }: {
       left: Math.max(MARGIN, Math.min(anchor.x, window.innerWidth - width - MARGIN)),
       top: Math.max(MARGIN, Math.min(anchor.y, window.innerHeight - height - MARGIN)),
     });
-    if (anchor.keyboard) items(menu)[0]?.focus();
+    (items(menu)[0] ?? menu).focus({ preventScroll: true });
   }, [anchor]);
 
   useEffect(() => {
     const trigger = triggerRef?.current;
     const dismiss = () => onClose();
+    const inside = (node: EventTarget | null) =>
+      node instanceof Node && (!!ref.current?.contains(node) || !!trigger?.contains(node));
+    const onFocusOut = (event: FocusEvent) => {
+      if (inside(event.target) && !inside(event.relatedTarget)) onClose();
+    };
+    const onScroll = (event: Event) => {
+      if (!(event.target instanceof Node && ref.current?.contains(event.target))) onClose();
+    };
     const onPointerDown = (event: PointerEvent) => {
       if (!ref.current?.contains(event.target as Node)) onClose();
     };
@@ -46,11 +54,15 @@ export function ContextMenu({ anchor, label, triggerRef, onClose, children }: {
     };
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("focusout", onFocusOut);
+    document.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", dismiss);
     window.addEventListener("blur", dismiss);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("focusout", onFocusOut);
+      document.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", dismiss);
       window.removeEventListener("blur", dismiss);
     };
@@ -61,7 +73,8 @@ export function ContextMenu({ anchor, label, triggerRef, onClose, children }: {
       ref={ref}
       role="menu"
       aria-label={label}
-      className="menu fixed z-50 w-52 bg-base-200 rounded-box shadow-lg border border-base-300"
+      tabIndex={-1}
+      className="menu fixed z-50 w-52 bg-base-200 rounded-box shadow-lg border border-base-300 focus:outline-none"
       style={position}
       onContextMenu={(event) => event.preventDefault()}
       onClick={(event) => {
