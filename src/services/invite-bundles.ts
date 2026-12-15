@@ -7,7 +7,9 @@
 // (only joining refuses), flagged `expired`.
 //
 // Requests are queued for a short window, grouped by relay set and sent as one
-// REQ per group. Found bundles are cached in memory for the session; nothing is
+// REQ per group. Found bundle events are cached in memory for `CACHE_TTL_MS`,
+// so a revocation published mid-session is noticed on a later resolve; callers
+// that must see the current state (the Join modal) pass `fresh`. Nothing is
 // ever persisted. Misses are not cached, so re-entering a link retries.
 import { Observable, defer, from, map, startWith, timeout, catchError, EMPTY, toArray, lastValueFrom } from "rxjs";
 import type { NostrEvent } from "applesauce-core/helpers/event";
@@ -41,14 +43,29 @@ export const BATCH_MS = 150;
 /** Inactivity timeout per batch request, as the Join modal always used. */
 export const FETCH_TIMEOUT_MS = 10000;
 
-type Pending = { relays: string[]; resolve: (event: NostrEvent | undefined) => void };
+/** How long a found bundle event is reused before it is fetched again. */
+export const CACHE_TTL_MS = 3 * 60 * 1000;
+/** Entries kept per cache; the oldest are evicted first. */
+export const CACHE_LIMIT = 500;
 
-/** Newest valid bundle event per link signer: in flight or found. */
-const fetches = new Map<string, Promise<NostrEvent | undefined>>();
-/** Verified outcome per full link (signer + token), excluding expiry. */
-const outcomes = new Map<string, Exclude<BundleState, { status: "loading" | "ready" }> | { status: "ready"; bundle: InviteBundle }>();
+type Outcome = Exclude<BundleState, { status: "loading" | "ready" }> | { status: "ready"; bundle: InviteBundle };
+type Pending = { signer: string; relays: string[]; resolve: (event: NostrEvent | undefined) => void };
+type Fetch = { promise: Promise<NostrEvent | undefined>; foundAt?: number };
+
+/** Newest valid bundle event per link signer and relay set: in flight or found. */
+const fetches = new Map<string, Fetch>();
+/** Verified outcome per full link (signer + token) and the bundle event it was derived from, excluding expiry. */
+const outcomes = new Map<string, { eventId: string; outcome: Outcome }>();
+/** Requests waiting for the next batch, keyed like `fetches`. */
 let queue = new Map<string, Pending>();
 let timer: ReturnType<typeof setTimeout> | undefined;
+
+/** Inserts `key` as the newest entry, evicting the oldest past `CACHE_LIMIT`. */
+function remember<V>(cache: Map<string, V>, key: string, value: V) {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+}
 
 /** The relays a link's bundle is fetched from: its untrusted hints, filtered, else stock relays. */
 export function bundleRelays(bootstrapRelays: string[]): string[] {
@@ -65,36 +82,58 @@ async function flush() {
   timer = undefined;
   const batch = queue;
   queue = new Map();
-  const groups = new Map<string, { relays: string[]; signers: Map<string, Pending> }>();
-  for (const [signer, pending] of batch) {
-    const key = [...pending.relays].sort().join(" ");
+  const groups = new Map<string, { relays: string[]; pending: Pending[] }>();
+  for (const pending of batch.values()) {
+    const key = relaysKey(pending.relays);
     let group = groups.get(key);
-    if (!group) groups.set(key, (group = { relays: pending.relays, signers: new Map() }));
-    group.signers.set(signer, pending);
+    if (!group) groups.set(key, (group = { relays: pending.relays, pending: [] }));
+    group.pending.push(pending);
   }
-  await Promise.all([...groups.values()].map(async ({ relays, signers }) => {
-    // Keep what arrived before a stalled relay times out.
-    const events = await lastValueFrom(
-      pool.request(relays, [{ kinds: [INVITE_BUNDLE_KIND], authors: [...signers.keys()] }])
-        .pipe(timeout(FETCH_TIMEOUT_MS), catchError(() => EMPTY), toArray()),
-    ).catch(() => [] as NostrEvent[]);
-    for (const [signer, { resolve }] of signers)
-      resolve(newestBundle(events.filter((e) => e.pubkey === signer)));
+  await Promise.all([...groups.values()].map(async ({ relays, pending }) => {
+    let events: NostrEvent[] = [];
+    try {
+      // Keep what arrived before a stalled relay times out; `defer` turns a
+      // synchronous throw from the pool into an error caught here.
+      events = await lastValueFrom(
+        defer(() => pool.request(relays, [{ kinds: [INVITE_BUNDLE_KIND], authors: pending.map((p) => p.signer) }]))
+          .pipe(timeout(FETCH_TIMEOUT_MS), catchError(() => EMPTY), toArray()),
+      );
+    } catch {
+      // Every pending signer settles as missing.
+    }
+    for (const { signer, resolve } of pending) {
+      let newest: NostrEvent | undefined;
+      try {
+        newest = newestBundle(events.filter((e) => e.pubkey === signer));
+      } catch {
+        // A malformed event settles this signer as missing.
+      }
+      resolve(newest);
+    }
   }));
 }
 
-function fetchNewest(signer: string, relays: string[]): Promise<NostrEvent | undefined> {
-  const cached = fetches.get(signer);
-  if (cached) return cached;
-  const promise = new Promise<NostrEvent | undefined>((resolve) => {
-    queue.set(signer, { relays, resolve });
-    timer ??= setTimeout(flush, BATCH_MS);
+const relaysKey = (relays: string[]) => [...relays].sort().join(" ");
+
+function fetchNewest(signer: string, relays: string[], fresh: boolean): Promise<NostrEvent | undefined> {
+  const key = `${signer} ${relaysKey(relays)}`;
+  const cached = fetches.get(key);
+  // An unsettled fetch is still current; a found one is reused within its TTL unless `fresh`.
+  if (cached && (cached.foundAt === undefined || (!fresh && Date.now() - cached.foundAt < CACHE_TTL_MS)))
+    return cached.promise;
+  const entry: Fetch = {
+    promise: new Promise<NostrEvent | undefined>((resolve) => {
+      queue.set(key, { signer, relays, resolve });
+      timer ??= setTimeout(flush, BATCH_MS);
+    }),
+  };
+  remember(fetches, key, entry);
+  void entry.promise.then((event) => {
+    if (fetches.get(key) !== entry) return;
+    if (event) entry.foundAt = Date.now();
+    else fetches.delete(key);
   });
-  fetches.set(signer, promise);
-  void promise.then((event) => {
-    if (!event) fetches.delete(signer);
-  });
-  return promise;
+  return entry.promise;
 }
 
 /** A bare copy, so the decryption cached on one event object never serves another link's token. */
@@ -102,33 +141,38 @@ function copyEvent({ id, pubkey, created_at, kind, tags, content, sig }: NostrEv
   return { id, pubkey, created_at, kind, tags, content, sig };
 }
 
-async function resolveOutcome(link: string) {
+async function resolveOutcome(link: string, fresh: boolean): Promise<Outcome> {
   let parsed: ReturnType<typeof parseInviteLink>;
   try {
     parsed = parseInviteLink(link);
   } catch {
-    return { status: "invalid" } as const;
+    return { status: "invalid" };
   }
-  const event = await fetchNewest(parsed.linkSigner, bundleRelays(parsed.bootstrapRelays));
+  const event = await fetchNewest(parsed.linkSigner, bundleRelays(parsed.bootstrapRelays), fresh);
+  if (!event) return { status: "missing" };
+  if (isInviteBundleRevoked(event)) return { status: "revoked" };
   const known = outcomes.get(link);
-  if (known) return known;
-  if (!event) return { status: "missing" } as const;
-  if (isInviteBundleRevoked(event)) return { status: "revoked" } as const;
-  let outcome: Exclude<BundleState, { status: "loading" | "ready" }> | { status: "ready"; bundle: InviteBundle };
+  if (known?.eventId === event.id) return known.outcome;
+  let outcome: Outcome;
   try {
     const bundle = validateInviteBundle(getInviteBundle(copyEvent(event), parsed.token));
     outcome = bundle ? { status: "ready", bundle } : { status: "invalid" };
   } catch (e) {
     outcome = { status: "invalid", error: (e as Error).message };
   }
-  outcomes.set(link, outcome);
+  remember(outcomes, link, { eventId: event.id, outcome });
   return outcome;
 }
 
+export type ResolveBundleOptions = {
+  /** Fetch the newest bundle event even if a found one is cached (requests already queued or in flight are shared). */
+  fresh?: boolean;
+};
+
 /** Resolves an invite link to its bundle, starting with `loading`. Expiry is judged on emission. */
-export function resolveBundle(link: string): Observable<BundleState> {
+export function resolveBundle(link: string, { fresh = false }: ResolveBundleOptions = {}): Observable<BundleState> {
   const trimmed = link.trim();
-  return defer(() => from(resolveOutcome(trimmed))).pipe(
+  return defer(() => from(resolveOutcome(trimmed, fresh))).pipe(
     map((outcome): BundleState => outcome.status === "ready"
       ? { status: "ready", bundle: outcome.bundle, expired: isInviteBundleExpired(outcome.bundle, unixNow()) }
       : outcome),

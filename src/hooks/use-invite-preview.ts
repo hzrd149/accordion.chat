@@ -50,7 +50,8 @@ export function useInvitePreview(link: string): InvitePreview {
         if (!cancelled) setPreview({ status: "idle" });
         return;
       }
-      const subscription = resolveBundle(trimmed).subscribe({
+      // Always refetch: a link revoked since an earlier resolve must not preview as ready.
+      const subscription = resolveBundle(trimmed, { fresh: true }).subscribe({
         next: (state) => {
           if (!cancelled) setPreview(toPreview(state));
         },

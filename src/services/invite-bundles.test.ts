@@ -5,10 +5,12 @@ import { STOCK_RELAYS } from "@applesauce/concord/helpers";
 
 type Request = { relays: string[]; filters: { authors: string[] }[]; events: Subject<NostrEvent> };
 const requests: Request[] = [];
+let failRequests = false;
 
 vi.mock("../nostr", () => ({
   pool: {
     request: (relays: string[], filters: { authors: string[] }[]) => {
+      if (failRequests) throw new Error("pool failure");
       const events = new Subject<NostrEvent>();
       requests.push({ relays, filters, events });
       return events.asObservable();
@@ -38,7 +40,7 @@ vi.mock("@applesauce/concord/helpers", async (importOriginal) => {
   };
 });
 
-const { resolveBundle, resetInviteBundles, BATCH_MS } = await import("./invite-bundles");
+const { resolveBundle, resetInviteBundles, BATCH_MS, CACHE_LIMIT, CACHE_TTL_MS, FETCH_TIMEOUT_MS } = await import("./invite-bundles");
 
 let created = 1;
 function bundleEvent(pubkey: string, content: unknown, kind = 33301): NostrEvent {
@@ -54,6 +56,7 @@ const settled = <T extends { status: string }>(state$: Observable<T>) =>
 beforeEach(() => {
   vi.useFakeTimers();
   requests.length = 0;
+  failRequests = false;
   resetInviteBundles();
 });
 afterEach(() => vi.useRealTimers());
@@ -129,7 +132,7 @@ describe("resolveBundle", () => {
     expect(requests).toHaveLength(0);
   });
 
-  it("caches found bundles for the session and retries misses", async () => {
+  it("caches found bundles within the TTL and retries misses", async () => {
     const first = settled(resolveBundle("aa|#t"));
     const miss = settled(resolveBundle("bb|#t"));
     await flushBatch();
@@ -154,5 +157,86 @@ describe("resolveBundle", () => {
     requests[0].events.next(bundleEvent("aa", { token: "t", community_id: "A" }));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await state).toMatchObject({ status: "ready" });
+  });
+
+  it("sees a revocation once the cached bundle's TTL has passed", async () => {
+    const first = settled(resolveBundle("aa|#t"));
+    await flushBatch();
+    requests[0].events.next(bundleEvent("aa", { token: "t", community_id: "A" }));
+    requests[0].events.complete();
+    expect(await first).toMatchObject({ status: "ready" });
+
+    // Within the TTL the cached bundle answers without a request.
+    expect(await settled(resolveBundle("aa|#t"))).toMatchObject({ status: "ready" });
+    expect(requests).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(CACHE_TTL_MS);
+    const later = settled(resolveBundle("aa|#t"));
+    await flushBatch();
+    expect(requests).toHaveLength(2);
+    requests[1].events.next(bundleEvent("aa", "revoked"));
+    requests[1].events.complete();
+    expect(await later).toEqual({ status: "revoked" });
+  });
+
+  it("refetches a cached bundle when fresh is requested", async () => {
+    const first = settled(resolveBundle("aa|#t"));
+    await flushBatch();
+    requests[0].events.next(bundleEvent("aa", { token: "t", community_id: "A" }));
+    requests[0].events.complete();
+    expect(await first).toMatchObject({ status: "ready" });
+
+    const forced = settled(resolveBundle("aa|#t", { fresh: true }));
+    await flushBatch();
+    expect(requests).toHaveLength(2);
+    requests[1].events.next(bundleEvent("aa", "revoked"));
+    requests[1].events.complete();
+    expect(await forced).toEqual({ status: "revoked" });
+  });
+
+  it("fetches the same signer separately per relay set", async () => {
+    const a = settled(resolveBundle("aa|wss://r1.example.com#t"));
+    const b = settled(resolveBundle("aa|wss://r2.example.com#t"));
+    await flushBatch();
+    expect(requests.map((r) => r.relays)).toEqual([["wss://r1.example.com"], ["wss://r2.example.com"]]);
+    requests[0].events.complete();
+    requests[1].events.next(bundleEvent("aa", { token: "t", community_id: "A" }));
+    requests[1].events.complete();
+    expect(await a).toEqual({ status: "missing" });
+    expect(await b).toMatchObject({ status: "ready", bundle: { community_id: "A" } });
+  });
+
+  it("settles as missing when the pool throws", async () => {
+    failRequests = true;
+    const a = settled(resolveBundle("aa|#t"));
+    const b = settled(resolveBundle("bb|#t"));
+    await flushBatch();
+    expect(await a).toEqual({ status: "missing" });
+    expect(await b).toEqual({ status: "missing" });
+  });
+
+  it("settles as missing when a relay sends nothing and never completes", async () => {
+    let state: { status: string } | undefined;
+    void settled(resolveBundle("aa|#t")).then((s) => (state = s));
+    await flushBatch();
+    await vi.advanceTimersByTimeAsync(FETCH_TIMEOUT_MS - 1);
+    expect(state).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state).toEqual({ status: "missing" });
+  });
+
+  it("evicts the oldest cached bundles past the limit", async () => {
+    const signers = Array.from({ length: CACHE_LIMIT + 1 }, (_, i) => `s${i}`);
+    const states = signers.map((s) => settled(resolveBundle(`${s}|#t`)));
+    await flushBatch();
+    for (const s of signers) requests[0].events.next(bundleEvent(s, { token: "t", community_id: s }));
+    requests[0].events.complete();
+    await Promise.all(states);
+
+    void settled(resolveBundle("s1|#t"));
+    void settled(resolveBundle("s0|#t"));
+    await flushBatch();
+    expect(requests).toHaveLength(2);
+    expect(requests[1].filters[0].authors).toEqual(["s0"]);
   });
 });
