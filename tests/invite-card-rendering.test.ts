@@ -123,3 +123,10 @@ it("stays safe when a token's underscores parse as emphasis", async () => {
   expect(cards.map((card) => card.dataset.testCard)).toEqual([invite]);
   expect(cards[0].closest("em, strong, del, a")).toBeNull();
 });
+
+it("turns a nostr: prefixed invite into a card, not a Nostr embed", async () => {
+  const invite = bare(link());
+  const { content, cards } = await render(`Come join\nnostr:${invite}\nsee you there`);
+  expect(cards.map((card) => card.dataset.testCard)).toEqual([invite]);
+  expect(content.textContent).toBe("Come joinCARDsee you there");
+});

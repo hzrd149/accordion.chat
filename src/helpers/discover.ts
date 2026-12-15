@@ -40,10 +40,11 @@ export const NETWORK_MAX_DISTANCE = 2;
  * Armada's matcher: a full `https://…/invite/naddr1…#fragment` URL or a bare
  * `naddr1…#fragment`. The naddr body is bech32, the fragment base64url. A bare
  * link must start the text or follow whitespace, `<` or `(`, so an naddr inside
- * another URL (e.g. `https://njump.me/naddr1…#…`) is not an invite.
+ * another URL (e.g. `https://njump.me/naddr1…#…`) is not an invite. An optional
+ * `nostr:` prefix there stays outside the match (Concord's parser rejects it).
  */
 const INVITE_URL_RE =
-  /(?:https?:\/\/[^\s]+?\/invite\/naddr1[0-9a-z]+#[A-Za-z0-9_-]+)|(?:(?<=^|[\s<(])naddr1[0-9a-z]+#[A-Za-z0-9_-]+)/gi;
+  /(?:https?:\/\/[^\s]+?\/invite\/naddr1[0-9a-z]+#[A-Za-z0-9_-]+)|(?:(?<=(?:^|[\s<(])(?:nostr:)?)naddr1[0-9a-z]+#[A-Za-z0-9_-]+)/gi;
 
 const HEX32_RE = /^[0-9a-f]{64}$/;
 

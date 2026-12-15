@@ -31,12 +31,18 @@ function codeRanges(tree: Root): [number, number][] {
   return ranges;
 }
 
+/** Where the invite link at `index` starts as written: before its `nostr:` prefix, if any. */
+function linkStart(text: string, index: number): number {
+  return text.slice(Math.max(0, index - 6), index).toLowerCase() === "nostr:" ? index - 6 : index;
+}
+
 /** Whether the invite link at `index` is the only thing on its source line (optionally as `<link>`). */
 function aloneOnLine(text: string, index: number, link: string): boolean {
   const start = text.lastIndexOf("\n", index - 1) + 1;
   const newline = text.indexOf("\n", index);
   const line = text.slice(start, newline === -1 ? text.length : newline).trim();
-  return line === link || line === `<${link}>`;
+  const written = text.slice(linkStart(text, index), index + link.length);
+  return line === written || line === `<${written}>`;
 }
 
 /**
@@ -51,19 +57,21 @@ export function planInviteCards(text: string, tree: Root): Map<string, InviteCar
   for (const { link, index } of findInviteLinks(text)) {
     if (plan.size >= MAX_INVITE_CARDS) break;
     if (plan.has(link)) continue;
-    if (code.some(([start, end]) => index < end && index + link.length > start)) continue;
+    const from = linkStart(text, index);
+    if (code.some(([start, end]) => from < end && index + link.length > start)) continue;
     plan.set(link, aloneOnLine(text, index, link) ? "block" : "inline");
   }
   return plan;
 }
 
-/** A run of text split at its invite links: plain strings and `{ link }` matches. */
+/** A run of text split at its invite links: plain strings and `{ link }` matches (a `nostr:` prefix goes with its link). */
 export function splitInvites(value: string): (string | { link: string })[] {
   if (!mayHoldInvite(value)) return [value];
   const parts: (string | { link: string })[] = [];
   let last = 0;
   for (const { link, index } of findInviteLinks(value)) {
-    if (index > last) parts.push(value.slice(last, index));
+    const start = linkStart(value, index);
+    if (start > last) parts.push(value.slice(last, start));
     parts.push({ link });
     last = index + link.length;
   }

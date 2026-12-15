@@ -50,6 +50,13 @@ describe("planInviteCards", () => {
     expect(plan(bareA)).toEqual([[bareA, "block"]]);
   });
 
+  it("reads a nostr: prefixed naddr#fragment", () => {
+    expect(plan(`nostr:${bareA}`)).toEqual([[bareA, "block"]]);
+    expect(plan(`hey\n<nostr:${bareA}>`)).toEqual([[bareA, "block"]]);
+    expect(plan(`join nostr:${bareA} now`)).toEqual([[bareA, "inline"]]);
+    expect(plan(`\`nostr:${bareA}\``)).toEqual([]);
+  });
+
   it("reads an Armada-format link", () => {
     expect(isBareInvite(ARMADA_LINK)).toBe(false);
     expect(plan(`hey\n${ARMADA_LINK}`)).toEqual([[ARMADA_LINK, "block"]]);
@@ -76,8 +83,15 @@ describe("splitInvites", () => {
     expect(findInviteLinks(`https://njump.me/${bareA}`)).toEqual([]);
     expect(splitInvites(`see https://njump.me/${bareA}`)).toEqual([`see https://njump.me/${bareA}`]);
     expect(findInviteLinks(`x${bareA}`)).toEqual([]);
-    for (const text of [bareA, ` ${bareA}`, `<${bareA}>`, `(${bareA})`])
+    for (const text of [bareA, ` ${bareA}`, `<${bareA}>`, `(${bareA})`, `nostr:${bareA}`, `(nostr:${bareA})`])
       expect(findInviteLinks(text).map(({ link }) => link)).toEqual([bareA]);
+    expect(findInviteLinks(`https://njump.me/nostr:${bareA}`)).toEqual([]);
+  });
+
+  it("splits a nostr: prefix off with its link", () => {
+    expect(splitInvites(`a nostr:${bareA} b`)).toEqual(["a ", { link: bareA }, " b"]);
+    expect(findInviteLinks(`a nostr:${bareA}`)).toMatchObject([{ link: bareA, index: 8 }]);
+    expect(labelInviteLinks(`join nostr:${bareA}`)).toBe(`join ${INVITE_PREVIEW_LABEL}`);
   });
 });
 

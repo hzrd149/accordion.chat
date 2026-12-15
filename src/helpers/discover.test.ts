@@ -65,6 +65,13 @@ describe("extractInviteLink", () => {
     expect(extractInviteLink(bareA)).toEqual({ link: bareA, linkSigner: signerA });
   });
 
+  it("reads a nostr: prefixed naddr#fragment without the prefix", () => {
+    expect(extractInviteLink(`nostr:${bareA}`)).toEqual({ link: bareA, linkSigner: signerA });
+    expect(extractInviteLink(`join (NOSTR:${bareA})`)).toEqual({ link: bareA, linkSigner: signerA });
+    expect(extractInviteLink(`https://njump.me/nostr:${bareA}`)).toBeNull();
+    expect(extractInviteLink(`xnostr:${bareA}`)).toBeNull();
+  });
+
   it("finds the link inside surrounding text", () => {
     expect(extractInviteLink(`Join us! ${linkB} see you there`)).toEqual({ link: linkB, linkSigner: signerB });
   });
