@@ -1,5 +1,7 @@
 import { useEffect, useState, type RefObject } from "react";
-import { ACTIVITY_TTL_MS, activity$, type Activity, type SignalCard } from "../services/discover-signals";
+import type { Observable } from "rxjs";
+import { ACTIVITY_TTL_MS, activity$, activityKey, type Activity, type SignalCard } from "../services/discover-signals";
+import { PEEK_TTL_MS, channelPeek$, type ChannelPeek, type PeekCard } from "../services/channel-peek";
 
 /** How long a card must stay visible before its community's relays are probed. */
 export const ACTIVITY_DWELL_MS = 800;
@@ -39,24 +41,29 @@ export function resetInViewObserver() {
   sharedObserver = undefined;
 }
 
-type Result = { key: string; value?: Activity; at: number; failed: boolean };
+type Result<T> = { key: string; group: string; value?: T; at: number; failed: boolean };
 
 /**
- * The newest wrap time on a Discover card's community: `undefined` while
- * unknown. Nothing is requested until the card has been `visible` for
- * {@link ACTIVITY_DWELL_MS}, since a probe reveals interest to its relays.
- * The probe is armed again when the card is visible after its answer is
- * older than the TTL, and, while visible, after a probe that learned nothing
- * (the service holds that retry back by its backoff). The last answer stays
- * shown meanwhile.
+ * Subscribe to a one-shot probe once the card has been `visible` for
+ * {@link ACTIVITY_DWELL_MS}, since a probe reveals interest to relays. The
+ * probe is armed again when the card is visible after its answer is older
+ * than `ttlMs`; with `retryFailed`, also while visible after a probe that
+ * learned nothing (the service must hold such retries back by a backoff),
+ * else a failure waits out the TTL like an answer. Leaving view drops an
+ * armed probe. The last answer for `group` stays shown while `key` changes.
  */
-export function useCardActivity(card: SignalCard, visible: boolean): Activity | undefined {
-  const key = `${card.cid}:${card.bundle.root_epoch}`;
+function useVisibleProbe<T>(
+  key: string,
+  group: string,
+  visible: boolean,
+  ttlMs: number,
+  retryFailed: boolean,
+  open: () => Observable<T>,
+): T | undefined {
   const [armed, setArmed] = useState<string | undefined>();
-  const [result, setResult] = useState<Result | undefined>();
+  const [result, setResult] = useState<Result<T> | undefined>();
   const current = result?.key === key ? result : undefined;
 
-  // Arm after the dwell, when there is no answer yet, it has aged out, or the last probe failed.
   useEffect(() => {
     if (!visible) {
       // Scrolled away: a pending retry is dropped, and coming back needs a fresh dwell.
@@ -64,28 +71,56 @@ export function useCardActivity(card: SignalCard, visible: boolean): Activity | 
       return;
     }
     if (armed === key) return;
-    const due = !current || current.failed || Date.now() - current.at >= ACTIVITY_TTL_MS;
+    const due = !current || (retryFailed && current.failed) || Date.now() - current.at >= ttlMs;
     if (!due) return;
     const timer = setTimeout(() => setArmed(key), ACTIVITY_DWELL_MS);
     return () => clearTimeout(timer);
-  }, [visible, armed, key, current]);
+  }, [visible, armed, key, current, ttlMs, retryFailed]);
 
   useEffect(() => {
     if (armed !== key) return;
     let answered = false;
-    const subscription = activity$(card).subscribe({
+    const subscription = open().subscribe({
       next: (value) => {
         answered = true;
-        setResult({ key, value, at: Date.now(), failed: false });
+        setResult({ key, group, value, at: Date.now(), failed: false });
       },
       complete: () => {
-        if (!answered) setResult((previous) => ({ key, value: previous?.key === key ? previous.value : undefined, at: Date.now(), failed: true }));
+        if (!answered) {
+          setResult((previous) => ({
+            key, group, value: previous?.group === group ? previous.value : undefined, at: Date.now(), failed: true,
+          }));
+        }
         setArmed(undefined);
       },
     });
     return () => subscription.unsubscribe();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by cid:epoch, not card identity
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed, not by the opener's identity
   }, [armed, key]);
 
-  return current?.value;
+  return result?.group === group ? result.value : undefined;
+}
+
+/**
+ * The newest wrap time on a Discover card's community: `undefined` while
+ * unknown. With `publicIds` (from the channel peek) the probe covers the
+ * public channels and ignores the guestbook (see services/discover-signals.ts);
+ * the bundle-only answer stays shown until that one arrives.
+ */
+export function useCardActivity(card: SignalCard, visible: boolean, publicIds?: readonly string[]): Activity | undefined {
+  const group = `${card.cid}:${card.bundle.root_epoch}`;
+  return useVisibleProbe(activityKey(card, publicIds), group, visible, ACTIVITY_TTL_MS, true, () => activity$(card, publicIds));
+}
+
+/** A Discover card's channel peek: `undefined` while unknown. */
+export function useChannelPeek(card: PeekCard, visible: boolean): ChannelPeek | undefined {
+  const key = `${card.cid}:${card.bundle.root_epoch}`;
+  return useVisibleProbe(key, key, visible, PEEK_TTL_MS, false, () => channelPeek$(card));
+}
+
+/** A Discover card's signals: its channel peek, and activity refined by the peek's public channels. */
+export function useCardSignals(card: PeekCard, visible: boolean): { activity?: Activity; channels?: number } {
+  const peek = useChannelPeek(card, visible);
+  const activity = useCardActivity(card, visible, peek?.publicIds);
+  return { activity, channels: peek?.count };
 }

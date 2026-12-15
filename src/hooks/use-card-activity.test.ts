@@ -6,9 +6,16 @@ import { EMPTY, NEVER, Observable, of } from "rxjs";
 
 const activity$ = vi.hoisted(() => vi.fn());
 const TTL = vi.hoisted(() => 5 * 60 * 1000);
-vi.mock("../services/discover-signals", () => ({ activity$, ACTIVITY_TTL_MS: TTL }));
+const channelPeek$ = vi.hoisted(() => vi.fn());
+vi.mock("../services/discover-signals", () => ({
+  activity$,
+  ACTIVITY_TTL_MS: TTL,
+  activityKey: (card: { cid: string; bundle: { root_epoch: number } }, ids?: readonly string[]) =>
+    `${card.cid}:${card.bundle.root_epoch}${ids ? ":channels" : ""}`,
+}));
+vi.mock("../services/channel-peek", () => ({ channelPeek$, PEEK_TTL_MS: TTL }));
 
-const { ACTIVITY_DWELL_MS, resetInViewObserver, useCardActivity, useInView } = await import("./use-card-activity");
+const { ACTIVITY_DWELL_MS, resetInViewObserver, useCardActivity, useCardSignals, useInView } = await import("./use-card-activity");
 type SignalCard = import("../services/discover-signals").SignalCard;
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -122,6 +129,41 @@ describe("useCardActivity", () => {
     expect(activity$).toHaveBeenCalledTimes(2);
     render(false);
     expect(unsubscribed).toBe(1);
+  });
+});
+
+describe("useCardSignals", () => {
+  let signals: { activity?: unknown; channels?: number } = {};
+  function Card() {
+    signals = useCardSignals(CARD as never, true);
+    return null;
+  }
+
+  it("shows the channel count and re-probes activity with the peek's public ids, keeping the first answer meanwhile", async () => {
+    channelPeek$.mockReset().mockReturnValue(of({ count: 3, publicIds: ["p1", "p2"] }));
+    activity$.mockImplementation((_card: unknown, ids?: string[]) => of(ids ? 999 : 1234));
+    act(() => root.render(createElement(Card)));
+    await wait(ACTIVITY_DWELL_MS);
+    expect(signals.channels).toBe(3);
+    expect(activity$).toHaveBeenCalledTimes(1);
+    expect(activity$.mock.calls[0][1]).toBeUndefined();
+    expect(signals.activity).toBe(1234);
+    await wait(ACTIVITY_DWELL_MS);
+    expect(activity$).toHaveBeenCalledTimes(2);
+    expect(activity$.mock.calls[1][1]).toEqual(["p1", "p2"]);
+    expect(signals.activity).toBe(999);
+  });
+
+  it("hides the count and keeps the bundle-only activity when the peek learns nothing", async () => {
+    channelPeek$.mockReset().mockReturnValue(EMPTY);
+    act(() => root.render(createElement(Card)));
+    await wait(ACTIVITY_DWELL_MS);
+    await wait(10 * ACTIVITY_DWELL_MS);
+    expect(signals.channels).toBeUndefined();
+    expect(signals.activity).toBe(1234);
+    expect(activity$).toHaveBeenCalledTimes(1);
+    // A failed peek waits out its TTL instead of retrying while visible.
+    expect(channelPeek$).toHaveBeenCalledTimes(1);
   });
 });
 

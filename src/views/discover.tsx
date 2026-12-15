@@ -6,7 +6,7 @@ import { Compass, Search } from "lucide-react";
 import { useDiscover } from "../hooks/use-discover";
 import { useDiscoverGlobalAck } from "../hooks/use-discover-global-ack";
 import { useAutoPage } from "../hooks/use-auto-page";
-import { useCardActivity, useInView } from "../hooks/use-card-activity";
+import { useCardSignals, useInView } from "../hooks/use-card-activity";
 import { getDiscoverGlobalAck, setDiscoverGlobalAck } from "../services/discover-prefs";
 import type { DiscoverCard, DiscoverScope } from "../services/discover";
 import { ensureSocialGraph, isInNetwork, socialGraph$, socialGraphStatus$ } from "../services/social-graph";
@@ -179,7 +179,7 @@ const DiscoverCardButton = memo(function DiscoverCardButton({ card, outside, onO
 }) {
   const { bundle, sharer, joined } = card;
   const ref = useRef<HTMLButtonElement>(null);
-  const activity = useCardActivity(card, useInView(ref));
+  const { activity, channels } = useCardSignals(card, useInView(ref));
   return (
     <button
       ref={ref}
@@ -202,12 +202,15 @@ const DiscoverCardButton = memo(function DiscoverCardButton({ card, outside, onO
       {bundle.description && (
         <p className="text-sm text-base-content/80 line-clamp-3 break-words w-full">{bundle.description}</p>
       )}
-      {/* Badges flag exceptions; signals are quiet text, hidden until known. The channel count joins later. */}
-      {(joined || outside || typeof activity === "number") && (
+      {/* Badges flag exceptions; signals are quiet text, hidden until known. */}
+      {(joined || outside || typeof activity === "number" || channels !== undefined) && (
         <div className="mt-auto flex flex-wrap items-center gap-2 text-xs">
           {joined && <span className="badge badge-soft badge-success">Joined</span>}
           {outside && <span className="badge badge-soft badge-warning">Outside your network</span>}
           {typeof activity === "number" && <ActiveAgo at={activity} />}
+          {channels !== undefined && (
+            <span className="text-base-content/60">{channels} {channels === 1 ? "channel" : "channels"}</span>
+          )}
         </div>
       )}
     </button>

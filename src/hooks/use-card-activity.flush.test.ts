@@ -8,6 +8,7 @@ import { toHex } from "../helpers/bytes";
 
 const pool = vi.hoisted(() => ({ request: vi.fn() }));
 vi.mock("../nostr", () => ({ pool, eventStore: {} }));
+vi.mock("../services/channel-peek", () => ({ channelPeek$: () => EMPTY, PEEK_TTL_MS: 1 }));
 
 const { ACTIVITY_DWELL_MS, useCardActivity } = await import("./use-card-activity");
 const { ACTIVITY_BATCH_MS } = await import("../services/discover-signals");

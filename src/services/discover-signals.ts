@@ -15,8 +15,13 @@
 // probe only cards that are visible (see `useCardActivity`). A probe whose
 // subscribers all leave before its batch is sent is dropped.
 //
-// Slice 7 adds the channel peek here; its public channel ids then extend the
-// authors via `streamAuthors(bundle, publicIds)`.
+// Once the channel peek (services/channel-peek.ts) knows a community's public
+// channels, the card probes again with `publicIds`: the public channel
+// addresses join the authors and the guestbook leaves them. The guestbook is
+// writable by anyone holding the (public) link, so a stranger could make a
+// card look "Active 1m ago"; control and channel addresses can only be written
+// by members with keys. Rule: guestbook wraps count only until the peek has
+// answered (or when it never does); after it, they are ignored.
 import { Observable, catchError, defer, EMPTY, lastValueFrom, toArray } from "rxjs";
 import type { Filter, NostrEvent } from "applesauce-core/helpers";
 import { STOCK_RELAYS, filterRelays } from "@applesauce/concord/helpers";
@@ -62,6 +67,11 @@ export interface DiscoverSignalDeps {
 export function activityRelays(relays: readonly string[] | undefined): string[] {
   const own = filterRelays(Array.isArray(relays) ? [...relays] : []).slice(0, CARD_HINT_LIMIT);
   return own.length ? own : STOCK_RELAYS;
+}
+
+/** The cache key of a probe: `cid:epoch`, plus `:channels` once the peek's public ids refine it. */
+export function activityKey(card: SignalCard, publicIds?: readonly string[]): string {
+  return `${card.cid}:${card.bundle.root_epoch}${publicIds ? ":channels" : ""}`;
 }
 
 type Probe = {
@@ -150,15 +160,17 @@ export function createDiscoverSignals(deps: DiscoverSignalDeps) {
   }
 
   /**
-   * The newest wrap time on `card`'s stream addresses. Emits once (from the
+   * The newest wrap time on `card`'s stream addresses: with `publicIds`
+   * (from the channel peek), its control and channel addresses only, cached
+   * apart from the bundle-only probe. Emits once (from the
    * cache or after its batch) and completes; completes without a value when
    * the probe learned nothing. Such a key is probed again only after its
    * backoff: a subscription made sooner waits for it (and asks nothing if it
    * unsubscribes first).
    */
-  function activity$(card: SignalCard): Observable<Activity> {
+  function activity$(card: SignalCard, publicIds?: readonly string[]): Observable<Activity> {
     return new Observable<Activity>((subscriber) => {
-      const key = `${card.cid}:${card.bundle.root_epoch}`;
+      const key = activityKey(card, publicIds);
       const cached = cache.get(key);
       if (cached && clock() - cached.at < ttlMs) {
         subscriber.next(cached.value);
@@ -172,7 +184,9 @@ export function createDiscoverSignals(deps: DiscoverSignalDeps) {
           const target: ActivityTarget = {
             cid: key,
             relays: activityRelays(card.bundle.relays),
-            authors: streamAuthors(card.bundle),
+            authors: publicIds
+              ? streamAuthors(card.bundle, publicIds, { guestbook: false })
+              : streamAuthors(card.bundle),
           };
           probe = { target, subscribers: new Set(), sent: false };
           probes.set(key, probe);

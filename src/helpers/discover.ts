@@ -259,11 +259,13 @@ export function buildListingDeletion(
  * The stream addresses a community publishes wraps from, as far as its bundle
  * reveals: guestbook, control, each private channel the bundle grants, and each
  * known public channel. Malformed entries are skipped; a bundle with an
- * unreadable root or id yields none.
+ * unreadable root or id yields none. `guestbook: false` leaves the guestbook
+ * out: any link holder can write there.
  */
 export function streamAuthors(
   bundle: Pick<InviteBundle, "community_id" | "community_root" | "root_epoch" | "control_pk" | "channels">,
   publicChannelIds: Iterable<string> = [],
+  { guestbook = true }: { guestbook?: boolean } = {},
 ): string[] {
   const { community_id, community_root, root_epoch } = bundle;
   if (!HEX32_RE.test(community_id) || !HEX32_RE.test(community_root)) return [];
@@ -278,7 +280,7 @@ export function streamAuthors(
       // A malformed entry derives nothing.
     }
   };
-  add(() => guestbookGroupKey(root, cid, root_epoch).pk);
+  if (guestbook) add(() => guestbookGroupKey(root, cid, root_epoch).pk);
   add(() =>
     typeof bundle.control_pk === "string" && HEX32_RE.test(bundle.control_pk)
       ? bundle.control_pk
