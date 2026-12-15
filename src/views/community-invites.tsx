@@ -18,6 +18,7 @@ import {
   useCopy,
 } from "../components/invite-links";
 import type { InviteDraft } from "../components/invite-links";
+import { DiscoverListingToggle } from "./community-discover-listing";
 
 const NO_INVITES: ConcordInviteLink[] = [];
 const NO_CHANNELS: ChannelView[] = [];
@@ -175,6 +176,8 @@ export function InvitesPage({ cid }: { cid: string }) {
           </button>
         )}
       </div>
+
+      <DiscoverListingToggle cid={cid} community={community} now={now} />
 
       <InviteListStatus />
 

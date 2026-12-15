@@ -38,6 +38,11 @@ vi.mock("../src/services/invite-host", () => ({
   setInviteHost: vi.fn(),
 }));
 vi.mock("react-router", () => ({ useNavigate: () => vi.fn() }));
+vi.mock("../src/services/discover-listings", () => ({
+  myListings$: () => of({ listings: [], loading: false }),
+  publishListing: vi.fn(),
+  unlistListings: vi.fn(),
+}));
 vi.mock("applesauce-react/hooks", () => ({
   useActiveAccount: () => ({ pubkey: context.owner ? "owner" : "viewer" }),
   // Server rendering does not run effects; synchronously read the mocked SDK streams.
@@ -369,6 +374,19 @@ describe("invite link settings", () => {
     expect(html).toContain("Reddit");
     expect(html).toContain("Copy link");
     expect(html).not.toContain("New invite");
+  });
+
+  it("offers Listed in Discover to the owner and to MANAGE_ROLES holders with Create Invites only", () => {
+    state.permissions.next(PERM.CREATE_INVITE);
+    expect(render("invites")).not.toContain("Listed in Discover");
+    state.permissions.next(PERM.CREATE_INVITE | PERM.MANAGE_ROLES);
+    expect(render("invites")).toContain("Listed in Discover");
+    state.dissolved.next(true);
+    expect(render("invites")).not.toContain("Listed in Discover");
+    state.dissolved.next(false);
+    state.permissions.next(PERM.CREATE_INVITE);
+    context.owner = true;
+    expect(render("invites")).toContain("Listed in Discover");
   });
 });
 
