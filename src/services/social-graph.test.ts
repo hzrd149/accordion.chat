@@ -260,9 +260,12 @@ describe("social graph service robustness", () => {
   it("re-crawls on a later call once the snapshot ages out", async () => {
     let now = 1_000_000;
     const loader = fakeLoader([event(3, ROOT, [A])]);
-    const svc = service({ loader, idb: new IDBFactory(), now: () => now });
+    const idb = new IDBFactory();
+    const svc = service({ loader, idb, now: () => now });
     await svc.ensureSocialGraph(ROOT);
     await settled(svc);
+    // "ready" is set before the snapshot write; the crawl (which blocks a re-crawl) ends after it.
+    await vi.waitFor(async () => expect(await snapshotOf(idb)).toBeDefined(), { timeout: 3000 });
     await svc.ensureSocialGraph(ROOT);
     expect(loader).toHaveBeenCalledOnce();
     now += SOCIAL_GRAPH_MAX_AGE_MS;
