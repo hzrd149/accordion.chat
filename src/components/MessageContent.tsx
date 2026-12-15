@@ -509,6 +509,8 @@ export const MessageContent = memo(function MessageContent({
   const rendered = new Set<string>();
   /** Invite links whose card already replaced them in place. */
   const placedInvites = new Set<string>();
+  /** Planned invite links first met where no card may go (link labels, emphasis). */
+  const deferredInvites = new Set<string>();
   const [lightbox, setLightbox] = useState<{ slides: ImageSlide[]; index: number } | null>(null);
   // A decoded lightbox image must not outlive the same access boundary as its
   // inline tile. Revoking a blob URL alone does not clear an already decoded img.
@@ -521,17 +523,29 @@ export const MessageContent = memo(function MessageContent({
   // Inline content is a list of text nodes and media attachments; `layout` then
   // coalesces consecutive runs of image/video media into a gallery grid.
   // Plain text stays a string until `layout`, so a card can take the line break next to it.
-  type Item = { media: UrlAttachment } | { node: React.ReactNode } | { text: string } | { invite: string };
+  type Item = { media: UrlAttachment } | { node: React.ReactNode } | { text: string } | { invite: string } | { lineBreak: true };
   const media = (att: UrlAttachment): Item => {
     rendered.add(att.url);
     return { media: att };
+  };
+  // Inside a link label or emphasis/strong/delete a card would be wrapped by that element
+  // (a card inside a foreign <a> would open its href): there an invite link is plain text.
+  let cardless = 0;
+  const withoutCards = <T,>(render: () => T): T => {
+    cardless++;
+    try { return render(); } finally { cardless--; }
   };
   // Invite links: one alone on its line becomes its card in place; any other stays as written
   // (a bare naddr#fragment as plain text, never a Nostr embed), and a planned card not placed
   // here follows the message.
   const inlineItems = (value: string): Item[] => splitInvites(value).flatMap((part): Item[] => {
     if (typeof part === "string") return parsedItems(part);
-    if (invitePlan.get(part.link) === "block" && !placedInvites.has(part.link)) {
+    if (cardless) {
+      // Its card follows the message; a later copy of the link is not placed in its stead.
+      if (invitePlan.has(part.link)) deferredInvites.add(part.link);
+      return [{ text: part.link }];
+    }
+    if (invitePlan.get(part.link) === "block" && !placedInvites.has(part.link) && !deferredInvites.has(part.link)) {
       placedInvites.add(part.link);
       return [{ invite: part.link }];
     }
@@ -589,13 +603,16 @@ export const MessageContent = memo(function MessageContent({
     />
   );
   const layout = (items: Item[]): React.ReactNode[] => {
-    // A card stands in for its whole line: drop the line breaks around it.
-    items = items.map((it, i) => {
-      if (!("text" in it)) return it;
+    // A card stands in for its whole line, including the `<…>` around a bare link:
+    // drop the line breaks (soft or hard) and brackets around it.
+    const nextToCard = (i: number) => (i > 0 && "invite" in items[i - 1]) || (i + 1 < items.length && "invite" in items[i + 1]);
+    items = items.flatMap((it, i): Item[] => {
+      if ("lineBreak" in it) return nextToCard(i) ? [] : [it];
+      if (!("text" in it)) return [it];
       let value = it.text;
-      if (i > 0 && "invite" in items[i - 1]) value = value.replace(/^[ \t]*\n/, "");
-      if (i + 1 < items.length && "invite" in items[i + 1]) value = value.replace(/\n[ \t]*$/, "");
-      return { text: value };
+      if (i > 0 && "invite" in items[i - 1]) value = value.replace(/^[ \t]*>?[ \t]*\n?/, "");
+      if (i + 1 < items.length && "invite" in items[i + 1]) value = value.replace(/\n?[ \t]*<?[ \t]*$/, "");
+      return [{ text: value }];
     });
     const out: React.ReactNode[] = [];
     let run: UrlAttachment[] = [];
@@ -635,6 +652,7 @@ export const MessageContent = memo(function MessageContent({
         if ("media" in it) out.push(attachmentView(it.media));
         else if ("invite" in it) out.push(<InviteCard key={nextKey()} link={it.invite} />);
         else if ("text" in it) { if (it.text) out.push(<span key={nextKey()}>{it.text}</span>); }
+        else if ("lineBreak" in it) out.push(<br key={nextKey()} />);
         else out.push(it.node);
       }
     }
@@ -645,11 +663,11 @@ export const MessageContent = memo(function MessageContent({
   // Markdown: formatting wraps inline items; anything unsafe or unsupported is shown as written.
   const literal = (node: MdNodes): Item[] => inlineItems(sourceOf(text, node));
   const wrapped = (Tag: "em" | "strong" | "del", children: PhrasingContent[]): Item[] =>
-    [{ node: <Tag key={nextKey()}>{layout(children.flatMap(phrasing))}</Tag> }];
+    [{ node: <Tag key={nextKey()}>{layout(withoutCards(() => children.flatMap(phrasing)))}</Tag> }];
   function phrasing(node: PhrasingContent): Item[] {
     switch (node.type) {
       case "text": return inlineItems(node.value);
-      case "break": return [{ node: <br key={nextKey()} /> }];
+      case "break": return [{ lineBreak: true }];
       case "emphasis": return wrapped("em", node.children);
       case "strong": return wrapped("strong", node.children);
       case "delete": return wrapped("del", node.children);
@@ -662,7 +680,7 @@ export const MessageContent = memo(function MessageContent({
         const href = safeLinkHref(node.url, plainText(node));
         return href ? [{
           node: <a key={nextKey()} href={href} title={href} target="_blank" rel="noreferrer" className={LINK_CLASS}>
-            {layout(node.children.flatMap(phrasing))}
+            {layout(withoutCards(() => node.children.flatMap(phrasing)))}
           </a>,
         }] : literal(node);
       }

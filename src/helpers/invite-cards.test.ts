@@ -71,6 +71,14 @@ describe("splitInvites", () => {
     const text = `x\n${linkB}`;
     expect(findInviteLinks(text)).toMatchObject([{ link: linkB, index: 2 }]);
   });
+
+  it("matches a bare link only at a word start, never inside another URL", () => {
+    expect(findInviteLinks(`https://njump.me/${bareA}`)).toEqual([]);
+    expect(splitInvites(`see https://njump.me/${bareA}`)).toEqual([`see https://njump.me/${bareA}`]);
+    expect(findInviteLinks(`x${bareA}`)).toEqual([]);
+    for (const text of [bareA, ` ${bareA}`, `<${bareA}>`, `(${bareA})`])
+      expect(findInviteLinks(text).map(({ link }) => link)).toEqual([bareA]);
+  });
 });
 
 describe("one-line previews", () => {

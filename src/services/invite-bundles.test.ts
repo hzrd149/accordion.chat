@@ -40,7 +40,7 @@ vi.mock("@applesauce/concord/helpers", async (importOriginal) => {
   };
 });
 
-const { resolveBundle, resetInviteBundles, BATCH_MS, CACHE_LIMIT, CACHE_TTL_MS, FETCH_TIMEOUT_MS } = await import("./invite-bundles");
+const { resolveBundle, resetInviteBundles, CARD_HINT_LIMIT, BATCH_MS, CACHE_LIMIT, CACHE_TTL_MS, FETCH_TIMEOUT_MS } = await import("./invite-bundles");
 
 let created = 1;
 function bundleEvent(pubkey: string, content: unknown, kind = 33301): NostrEvent {
@@ -86,6 +86,23 @@ describe("resolveBundle", () => {
     expect(await a).toMatchObject({ status: "ready", bundle: { community_id: "A" }, expired: false });
     expect(await b).toMatchObject({ status: "ready", bundle: { community_id: "B" } });
     expect(await c).toEqual({ status: "missing" });
+  });
+
+  it("caps a card's relay hints and always adds the stock relays", async () => {
+    const hints = [1, 2, 3, 4, 5].map((n) => `wss://r${n}.example.com`);
+    const capped = settled(resolveBundle(`aa|${hints.join(",")}#t`, { hintLimit: CARD_HINT_LIMIT }));
+    const full = settled(resolveBundle(`bb|${hints.join(",")}#t`));
+    const none = settled(resolveBundle("cc|ws://localhost:7777#t", { hintLimit: CARD_HINT_LIMIT }));
+    await flushBatch();
+
+    expect(CARD_HINT_LIMIT).toBe(3);
+    const relaysOf = (signer: string) => requests.find((r) => r.filters[0].authors.includes(signer))!.relays;
+    expect(relaysOf("aa")).toEqual([...hints.slice(0, 3), ...STOCK_RELAYS]);
+    // Without a limit (the Join modal) every filtered hint is still used.
+    expect(relaysOf("bb")).toEqual(hints);
+    expect(relaysOf("cc")).toEqual(STOCK_RELAYS);
+    for (const request of requests) request.events.complete();
+    await Promise.all([capped, full, none]);
   });
 
   it("emits loading first", async () => {

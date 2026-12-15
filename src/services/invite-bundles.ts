@@ -67,9 +67,17 @@ function remember<V>(cache: Map<string, V>, key: string, value: V) {
   while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
 }
 
-/** The relays a link's bundle is fetched from: its untrusted hints, filtered, else stock relays. */
-export function bundleRelays(bootstrapRelays: string[]): string[] {
+/** Relay hints a card resolved automatically for every reader of a message may dial. */
+export const CARD_HINT_LIMIT = 3;
+
+/**
+ * The relays a link's bundle is fetched from: its untrusted hints, filtered, else stock relays.
+ * With `hintLimit`, at most that many hints are kept, always alongside the stock relays, so a
+ * crafted link cannot make a reader dial many relays of its choosing.
+ */
+export function bundleRelays(bootstrapRelays: string[], hintLimit?: number): string[] {
   const bootstrap = filterRelays(bootstrapRelays);
+  if (hintLimit !== undefined) return [...new Set([...bootstrap.slice(0, Math.max(0, hintLimit)), ...STOCK_RELAYS])];
   return bootstrap.length ? bootstrap : STOCK_RELAYS;
 }
 
@@ -141,14 +149,14 @@ function copyEvent({ id, pubkey, created_at, kind, tags, content, sig }: NostrEv
   return { id, pubkey, created_at, kind, tags, content, sig };
 }
 
-async function resolveOutcome(link: string, fresh: boolean): Promise<Outcome> {
+async function resolveOutcome(link: string, fresh: boolean, hintLimit: number | undefined): Promise<Outcome> {
   let parsed: ReturnType<typeof parseInviteLink>;
   try {
     parsed = parseInviteLink(link);
   } catch {
     return { status: "invalid" };
   }
-  const event = await fetchNewest(parsed.linkSigner, bundleRelays(parsed.bootstrapRelays), fresh);
+  const event = await fetchNewest(parsed.linkSigner, bundleRelays(parsed.bootstrapRelays, hintLimit), fresh);
   if (!event) return { status: "missing" };
   if (isInviteBundleRevoked(event)) return { status: "revoked" };
   const known = outcomes.get(link);
@@ -167,12 +175,14 @@ async function resolveOutcome(link: string, fresh: boolean): Promise<Outcome> {
 export type ResolveBundleOptions = {
   /** Fetch the newest bundle event even if a found one is cached (requests already queued or in flight are shared). */
   fresh?: boolean;
+  /** Dial at most this many of the link's relay hints, plus the stock relays (see `bundleRelays`). */
+  hintLimit?: number;
 };
 
 /** Resolves an invite link to its bundle, starting with `loading`. Expiry is judged on emission. */
-export function resolveBundle(link: string, { fresh = false }: ResolveBundleOptions = {}): Observable<BundleState> {
+export function resolveBundle(link: string, { fresh = false, hintLimit }: ResolveBundleOptions = {}): Observable<BundleState> {
   const trimmed = link.trim();
-  return defer(() => from(resolveOutcome(trimmed, fresh))).pipe(
+  return defer(() => from(resolveOutcome(trimmed, fresh, hintLimit))).pipe(
     map((outcome): BundleState => outcome.status === "ready"
       ? { status: "ready", bundle: outcome.bundle, expired: isInviteBundleExpired(outcome.bundle, unixNow()) }
       : outcome),
