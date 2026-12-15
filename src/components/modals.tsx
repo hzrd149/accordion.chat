@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Subscription } from "rxjs";
-import { Check, Eye, KeyRound, X } from "lucide-react";
+import { Check, Eye, KeyRound, Lock, X } from "lucide-react";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { useConcord } from "../hooks/use-concord";
 import { useCommunity } from "../hooks/use-community";
@@ -10,7 +10,7 @@ import { UserAvatar, UserName } from "./User";
 import { toast, toastSuccess } from "../services/toasts";
 import { openPreview } from "../services/community-preview";
 import { describeSignerRequest, nextSignerRequestId, signerApprovalHint, signerRequests$, type SignerRequest } from "../services/signer-activity";
-import { COMMUNITY_LIST_KIND, ENCRYPTED_SEAL_KIND, PLAINTEXT_SEAL_KIND, rumorMs } from "@applesauce/concord/helpers";
+import { COMMUNITY_LIST_KIND, ENCRYPTED_SEAL_KIND, PLAINTEXT_SEAL_KIND, getInviteBundleExpiry, rumorMs } from "@applesauce/concord/helpers";
 import { CommunityRootUnverifiedError } from "@applesauce/concord";
 import type { ChatMessage } from "../chat/fold";
 import { TOPIC_MAX_BYTES, utf8Length } from "../views/channel-settings/shared";
@@ -304,7 +304,7 @@ export function JoinModal({
   const pending = requests.filter((request) => request.status === "pending");
 
   return (
-    <Modal onClose={() => { if (!busy) onClose(); }}>
+    <Modal className="max-w-2xl" onClose={() => { if (!busy) onClose(); }}>
       <h2 className="text-lg font-bold">Join a community</h2>
       <p className="text-sm opacity-60 mb-5">Paste an invite link. Only people with the link can join.</p>
       <fieldset disabled={busy}>
@@ -398,9 +398,7 @@ export function JoinModal({
             ? "Joining…"
             : error
               ? "Try again"
-              : preview.status === "ready"
-                ? `Join ${preview.bundle.name}`
-                : "Join"}
+              : "Join"}
         </button>
       </div>
     </Modal>
@@ -426,27 +424,80 @@ function InvitePreviewCard({ preview }: { preview: InvitePreview }) {
     return <div className="alert alert-warning text-sm mb-4">{preview.error}</div>;
 
   // status === "ready"
-  const name = preview.bundle.name;
+  const { bundle } = preview;
+  const name = bundle.name;
   // Attribution is set to the inviter's hex pubkey by createInvite; only render a
   // profile when it looks like one.
-  const inviter = /^[0-9a-f]{64}$/.test(preview.bundle.creator_npub ?? "") ? preview.bundle.creator_npub : undefined;
+  const inviter = /^[0-9a-f]{64}$/.test(bundle.creator_npub ?? "") ? bundle.creator_npub : undefined;
+  const expiry = getInviteBundleExpiry(bundle);
+  // A public channel's grant only repeats the community root (CORD-05 §1); list the private ones.
+  const privateChannels = (bundle.channels ?? []).filter((channel) => channel.name && channel.key !== bundle.community_root);
+  const relayHosts = bundle.relays.map(relayHost);
   return (
-    <div className="flex items-center gap-3 p-3 mb-4 rounded-box bg-base-200 border border-base-300">
-      <div className="w-12 h-12 shrink-0 rounded-2xl bg-base-300 overflow-hidden flex items-center justify-center font-semibold text-lg">
-        {name.slice(0, 2).toUpperCase()}
+    <div className="mb-4 rounded-box bg-base-200 border border-base-300 overflow-hidden">
+      <div className="flex items-center gap-4 p-4 bg-gradient-to-br from-primary/15 to-base-200">
+        <div className="w-16 h-16 shrink-0 rounded-2xl bg-base-300 flex items-center justify-center font-bold text-2xl">
+          {name.slice(0, 2).toUpperCase()}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-xl font-bold truncate">{name}</div>
+          {inviter && (
+            <div className="text-sm opacity-70 truncate flex items-center gap-1.5 mt-1">
+              <UserAvatar pubkey={inviter} className="w-5 h-5" />
+              Invited by <UserName pubkey={inviter} />
+            </div>
+          )}
+        </div>
       </div>
-      <div className="min-w-0 flex-1">
-        <div className="font-semibold truncate">{name}</div>
-        {inviter && (
-          <div className="text-[11px] opacity-60 truncate flex items-center gap-1">
-            <UserAvatar pubkey={inviter} className="w-4 h-4" />
-            invited by <UserName pubkey={inviter} />
-          </div>
+      {bundle.description && (
+        <p className="px-4 pt-3 text-sm whitespace-pre-line break-words line-clamp-6">{bundle.description}</p>
+      )}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 p-4 text-sm">
+        {bundle.label && (
+          <>
+            <dt className="opacity-60">Link</dt>
+            <dd className="min-w-0 truncate">{bundle.label}</dd>
+          </>
         )}
-        {preview.expired && <div className="text-error text-[11px] mt-0.5">This invite has expired.</div>}
-      </div>
+        <dt className="opacity-60">Expires</dt>
+        <dd className={preview.expired ? "text-error" : ""}>
+          {expiry === undefined
+            ? "Never"
+            : preview.expired
+              ? `Expired ${formatExpiry(expiry)}`
+              : formatExpiry(expiry)}
+        </dd>
+        {privateChannels.length > 0 && (
+          <>
+            <dt className="opacity-60">Private channels</dt>
+            <dd className="min-w-0 flex flex-wrap gap-1">
+              {privateChannels.map((channel) => (
+                <span key={channel.id} className="badge badge-ghost gap-1 max-w-full">
+                  <Lock className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{channel.name}</span>
+                </span>
+              ))}
+            </dd>
+          </>
+        )}
+        {relayHosts.length > 0 && (
+          <>
+            <dt className="opacity-60">Relays</dt>
+            <dd className="min-w-0 truncate" title={bundle.relays.join("\n")}>{relayHosts.join(", ")}</dd>
+          </>
+        )}
+      </dl>
     </div>
   );
+}
+
+function relayHost(url: string): string {
+  try { return new URL(url).host; }
+  catch { return url; }
+}
+
+function formatExpiry(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 export function CreateChannelModal({ cid, category: initialCategory, onClose }: { cid: string; category?: string; onClose: () => void }) {
