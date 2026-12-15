@@ -6,11 +6,11 @@ import { Compass, Search } from "lucide-react";
 import { useDiscover } from "../hooks/use-discover";
 import { useDiscoverGlobalAck } from "../hooks/use-discover-global-ack";
 import { useAutoPage } from "../hooks/use-auto-page";
-import { useCardSignals, useInView } from "../hooks/use-card-activity";
+import { useChannelPeek, useInView } from "../hooks/use-channel-peek";
 import { getDiscoverGlobalAck, setDiscoverGlobalAck } from "../services/discover-prefs";
 import type { DiscoverCard, DiscoverScope } from "../services/discover";
 import { ensureSocialGraph, isInNetwork, socialGraph$, socialGraphStatus$ } from "../services/social-graph";
-import { filterDiscoverCards, formatAge, localInviteLink, outsideNetworkGraph } from "../helpers/discover";
+import { filterDiscoverCards, localInviteLink, outsideNetworkGraph } from "../helpers/discover";
 import { ConfirmModal, JoinModal } from "../components/modals";
 import { CommunityInitials } from "../components/InviteCard";
 import { UserAvatar, UserName } from "../components/User";
@@ -179,7 +179,7 @@ const DiscoverCardButton = memo(function DiscoverCardButton({ card, outside, onO
 }) {
   const { bundle, sharer, joined } = card;
   const ref = useRef<HTMLButtonElement>(null);
-  const { activity, channels } = useCardSignals(card, useInView(ref));
+  const channels = useChannelPeek(card, useInView(ref))?.count;
   return (
     <button
       ref={ref}
@@ -202,12 +202,11 @@ const DiscoverCardButton = memo(function DiscoverCardButton({ card, outside, onO
       {bundle.description && (
         <p className="text-sm text-base-content/80 line-clamp-3 break-words w-full">{bundle.description}</p>
       )}
-      {/* Badges flag exceptions; signals are quiet text, hidden until known. */}
-      {(joined || outside || typeof activity === "number" || channels !== undefined) && (
+      {/* Badges flag exceptions; the channel count is quiet text, hidden until known. */}
+      {(joined || outside || channels !== undefined) && (
         <div className="mt-auto flex flex-wrap items-center gap-2 text-xs">
           {joined && <span className="badge badge-soft badge-success">Joined</span>}
           {outside && <span className="badge badge-soft badge-warning">Outside your network</span>}
-          {typeof activity === "number" && <ActiveAgo at={activity} />}
           {channels !== undefined && (
             <span className="text-base-content/60">{channels} {channels === 1 ? "channel" : "channels"}</span>
           )}
@@ -216,24 +215,6 @@ const DiscoverCardButton = memo(function DiscoverCardButton({ card, outside, onO
     </button>
   );
 });
-
-/** How often "Active X ago" re-reads the clock; its coarsest unit is a minute. */
-const AGO_TICK_MS = 60_000;
-
-function ActiveAgo({ at }: { at: number }) {
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
-  useEffect(() => {
-    // A new answer re-reads the clock at once; then it ticks every minute.
-    setNow(Math.floor(Date.now() / 1000));
-    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), AGO_TICK_MS);
-    return () => clearInterval(timer);
-  }, [at]);
-  return (
-    <span className="text-base-content/60" title={new Date(at * 1000).toLocaleString()}>
-      Active {formatAge(Math.max(0, now - at))} ago
-    </span>
-  );
-}
 
 function DiscoverCardSkeleton() {
   return (

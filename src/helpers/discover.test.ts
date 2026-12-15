@@ -3,20 +3,14 @@ import type { InviteBundle } from "@applesauce/concord";
 import {
   STOCK_RELAYS,
   buildInviteLink,
-  channelGroupKey,
-  controlGroupKey,
-  guestbookGroupKey,
   newInviteToken,
   parseInviteLink,
 } from "@applesauce/concord/helpers";
 import type { NostrEvent } from "applesauce-core/helpers";
 import { SocialGraph } from "nostr-social-graph";
 import { generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
-import { fromHex } from "./bytes";
 import {
   DISCOVER_LISTING_KIND,
-  activityBatches,
-  activityByCommunity,
   buildListing,
   buildListingDeletion,
   chunk,
@@ -24,7 +18,6 @@ import {
   extractInviteLink,
   filterDiscoverCards,
   foldListings,
-  formatAge,
   inNetwork,
   listingAuthorized,
   listingFromEvent,
@@ -35,8 +28,6 @@ import {
   outsideNetworkGraph,
   pickListings,
   sharerRank,
-  streamAuthors,
-  type ActivityTarget,
   type DiscoverListing,
   type ListingStanding,
 } from "./discover";
@@ -327,120 +318,6 @@ describe("buildListing and buildListingDeletion", () => {
   it("round-trips through the reader", () => {
     const template = buildListing(linkA)!;
     expect(listingFromEvent({ ...template, id: hex("1"), pubkey: signerA, sig: "" })?.linkSigner).toBe(signerA);
-  });
-});
-
-describe("activityBatches and activityByCommunity", () => {
-  const now = 1_000_000;
-  const relaysX = ["wss://b.example", "wss://a.example"];
-  const target = (cid: string, relays = relaysX, authors = [`${cid}-pk`]): ActivityTarget => ({ cid, relays, authors });
-
-  it("emits one until/limit:1 filter per community on each of its relays", () => {
-    expect(activityBatches([target("c1")], now)).toEqual(
-      ["wss://a.example/", "wss://b.example/"].map((relay) => ({
-        relay,
-        cids: ["c1"],
-        filters: [{ kinds: [1059], authors: ["c1-pk"], until: now, limit: 1 }],
-      })),
-    );
-  });
-
-  it("chunks to 10 filters per REQ", () => {
-    const targets = Array.from({ length: 23 }, (_, i) => target(`c${i}`, ["wss://a.example"]));
-    expect(activityBatches(targets, now).map((b) => b.filters.length)).toEqual([10, 10, 3]);
-  });
-
-  it("groups per relay, so overlapping relay sets share REQs", () => {
-    const batches = activityBatches(
-      [
-        target("c1", ["wss://a.example", "wss://b.example"]),
-        target("c2", ["wss://b.example", "wss://c.example"]),
-        target("c3", ["wss://c.example"]),
-        target("c4", []),
-      ],
-      now,
-    );
-    expect(Object.fromEntries(batches.map((b) => [b.relay, b.cids]))).toEqual({
-      "wss://a.example/": ["c1"],
-      "wss://b.example/": ["c1", "c2"],
-      "wss://c.example/": ["c2", "c3"],
-    });
-  });
-
-  it("normalises and deduplicates relay URLs", () => {
-    const batches = activityBatches(
-      [target("c1"), target("c2", ["wss://A.example/", "wss://b.example", "wss://b.example/", ""])],
-      now,
-    );
-    expect(batches.map((b) => [b.relay, b.cids])).toEqual([
-      ["wss://a.example/", ["c1", "c2"]],
-      ["wss://b.example/", ["c1", "c2"]],
-    ]);
-  });
-
-  it("drops a repeated cid", () => {
-    const batches = activityBatches([target("c1"), target("c1", relaysX, ["other"]), target("c2")], now);
-    expect(batches.map((b) => b.cids)).toEqual([["c1", "c2"], ["c1", "c2"]]);
-    expect(batches[0].filters.map((f) => f.authors)).toEqual([["c1-pk"], ["c2-pk"]]);
-  });
-
-  it("takes the newest wrap per community and ignores future-dated ones", () => {
-    const targets = [target("c1", relaysX, ["p1", "p2"]), target("c2", relaysX, ["p3"])];
-    const wrap = (pubkey: string, created_at: number) => ({ kind: 1059, pubkey, created_at });
-    const result = activityByCommunity(
-      targets,
-      [wrap("p1", 100), wrap("p2", 300), wrap("p1", now + 1), wrap("p3", now + 60), { ...wrap("p3", 50), kind: 1 }],
-      now,
-    );
-    expect(Object.fromEntries(result)).toEqual({ c1: 300 });
-  });
-});
-
-describe("streamAuthors", () => {
-  const bundle = {
-    community_id: hex("11"),
-    community_root: hex("22"),
-    root_epoch: 3,
-    control_pk: hex("33"),
-    channels: [{ id: hex("44"), key: hex("55"), epoch: 7, name: "secret" }],
-  } as Pick<InviteBundle, "community_id" | "community_root" | "root_epoch" | "control_pk" | "channels">;
-  const root = fromHex(hex("22"));
-  const cid = fromHex(hex("11"));
-
-  it("derives the guestbook, control, private and public channel addresses", () => {
-    const authors = streamAuthors(bundle, [hex("66")]);
-    expect(authors).toEqual([
-      guestbookGroupKey(root, cid, 3).pk,
-      hex("33"),
-      channelGroupKey(fromHex(hex("55")), fromHex(hex("44")), 7).pk,
-      channelGroupKey(root, fromHex(hex("66")), 3).pk,
-    ]);
-    expect(streamAuthors(bundle, [hex("66")])).toEqual(authors);
-  });
-
-  it("derives the control address when control_pk is missing", () => {
-    const { control_pk: _, ...legacy } = bundle;
-    expect(streamAuthors(legacy)[1]).toBe(controlGroupKey(root, cid, 3).pk);
-  });
-
-  it("skips malformed channels and ids", () => {
-    const channels = [null, { id: "zz", key: hex("55"), epoch: 1 }, { id: hex("44"), key: hex("55"), epoch: -1 }, {}];
-    const authors = streamAuthors({ ...bundle, channels: channels as never }, ["nope", hex("ab").toUpperCase()]);
-    expect(authors).toEqual([guestbookGroupKey(root, cid, 3).pk, hex("33")]);
-  });
-
-  it("yields nothing for an unreadable root", () => {
-    expect(streamAuthors({ ...bundle, community_root: "xyz" })).toEqual([]);
-  });
-});
-
-describe("formatAge", () => {
-  it("floors to minutes, hours or days", () => {
-    expect(formatAge(0)).toBe("1m");
-    expect(formatAge(59 * 60 + 59)).toBe("59m");
-    expect(formatAge(3_600)).toBe("1h");
-    expect(formatAge(23 * 3_600 + 3_599)).toBe("23h");
-    expect(formatAge(86_400 * 45 + 5)).toBe("45d");
   });
 });
 

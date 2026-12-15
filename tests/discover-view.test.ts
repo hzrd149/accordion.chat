@@ -17,7 +17,6 @@ const feed = vi.hoisted(() => ({
   graph: undefined as unknown,
   status: undefined as unknown,
   ensure: vi.fn(async () => {}),
-  activity: {} as Record<string, number | null>,
   channels: {} as Record<string, number>,
 }));
 vi.mock("../src/hooks/use-discover", () => ({
@@ -39,10 +38,10 @@ vi.mock("applesauce-react/hooks", () => ({
   use$: (source: { name?: string }) => (source?.name === "status" ? feed.status : feed.graph),
   useActiveAccount: () => ({ pubkey: VIEWER }),
 }));
-vi.mock("../src/hooks/use-card-activity", () => ({
+vi.mock("../src/hooks/use-channel-peek", () => ({
   useInView: () => true,
-  useCardSignals: (card: DiscoverCard, visible: boolean) =>
-    (visible ? { activity: feed.activity[card.cid], channels: feed.channels[card.cid] } : {}),
+  useChannelPeek: (card: DiscoverCard, visible: boolean) =>
+    (visible && feed.channels[card.cid] !== undefined ? { count: feed.channels[card.cid] } : undefined),
 }));
 vi.mock("../src/components/User", () => ({ UserAvatar: () => null, UserName: ({ pubkey }: { pubkey: string }) => pubkey.slice(0, 4) }));
 vi.mock("../src/components/modals", () => ({
@@ -86,7 +85,6 @@ beforeEach(() => {
   feed.status = undefined;
   feed.loadOlder.mockClear();
   feed.ensure.mockClear();
-  feed.activity = {};
   feed.channels = {};
   host = document.createElement("div");
   document.body.append(host);
@@ -235,29 +233,18 @@ describe("DiscoverView", () => {
     expect(host.textContent).not.toContain("No communities yet");
   });
 
-  it("shows recent activity as quiet text, and nothing while unknown or empty", async () => {
-    feed.activity = { "cid-Alpha": Math.floor(Date.now() / 1000) - 3 * 3600, "cid-Beta": null };
-    feed.states.network = { cards: [card("Alpha", FRIEND), card("Beta", FRIEND), card("Gamma", FRIEND)] };
-    await render();
-    const cards = [...host.querySelectorAll("[data-discover-card]")];
-    expect(cards[0].textContent).toContain("Active 3h ago");
-    expect(cards[0].querySelector(".badge")).toBeNull();
-    expect(cards[1].textContent).not.toContain("Active");
-    expect(cards[2].textContent).not.toContain("Active");
-  });
-
   it("shows the channel count as quiet text, and nothing while unknown", async () => {
-    feed.activity = { "cid-Alpha": Math.floor(Date.now() / 1000) - 120 };
     feed.channels = { "cid-Alpha": 12, "cid-Beta": 1 };
     feed.states.network = { cards: [card("Alpha", FRIEND), card("Beta", FRIEND), card("Gamma", FRIEND)] };
     await render();
     const cards = [...host.querySelectorAll("[data-discover-card]")];
-    expect(cards[0].textContent).toContain("Active 2m ago");
     expect(cards[0].textContent).toContain("12 channels");
     expect(cards[0].querySelector(".badge")).toBeNull();
     expect(cards[1].textContent).toContain("1 channel");
     expect(cards[1].textContent).not.toContain("1 channels");
     expect(cards[2].textContent).not.toContain("channel");
+    // A card with nothing to show has no signal row at all.
+    expect(cards[2].querySelector(".mt-auto")).toBeNull();
   });
 
   it("pages from the scroll sentinel only while idle and not exhausted", async () => {

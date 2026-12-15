@@ -9,29 +9,16 @@
  * un-listing. No React, no I/O.
  */
 import type { InviteBundle } from "@applesauce/concord";
-import {
-  channelGroupKey,
-  controlGroupKey,
-  guestbookGroupKey,
-  parseInviteLink,
-} from "@applesauce/concord/helpers";
-import type { EventTemplate, Filter, NostrEvent } from "applesauce-core/helpers";
+import { parseInviteLink } from "@applesauce/concord/helpers";
+import type { EventTemplate, NostrEvent } from "applesauce-core/helpers";
 import type { SocialGraph } from "nostr-social-graph";
-import { normalizeRelayUrl } from "applesauce-core/helpers/relays";
 import { nip19 } from "nostr-tools";
-import { fromHex } from "./bytes";
 
 /** Armada's community announcement kind. Concord's Timeout is also 3314, but only inside guestbook wraps. */
 export const DISCOVER_LISTING_KIND = 3314;
 
 /** NIP-09 deletion kind, used to un-list. */
 const DELETION_KIND = 5;
-
-/** Gift wrap kind: every Concord plane publishes these from its stream address. */
-const WRAP_KIND = 1059;
-
-/** Most filters a single REQ carries for activity probes; some relays (e.g. nostream) cap filters per REQ. */
-export const ACTIVITY_FILTERS_PER_REQ = 10;
 
 /** The deepest follow distance Network mode shows: you (0), follows (1), their follows (2). */
 export const NETWORK_MAX_DISTANCE = 2;
@@ -253,146 +240,6 @@ export function buildListingDeletion(
     tags: [...unique.map((id) => ["e", id]), ["k", String(DISCOVER_LISTING_KIND)]],
     created_at: createdAt,
   };
-}
-
-/**
- * The stream addresses a community publishes wraps from, as far as its bundle
- * reveals: guestbook, control, each private channel the bundle grants, and each
- * known public channel. Malformed entries are skipped; a bundle with an
- * unreadable root or id yields none.
- */
-export function streamAuthors(
-  bundle: Pick<InviteBundle, "community_id" | "community_root" | "root_epoch" | "control_pk" | "channels">,
-  publicChannelIds: Iterable<string> = [],
-): string[] {
-  const { community_id, community_root, root_epoch } = bundle;
-  if (!HEX32_RE.test(community_id) || !HEX32_RE.test(community_root)) return [];
-  if (!Number.isSafeInteger(root_epoch) || root_epoch < 0) return [];
-  const root = fromHex(community_root);
-  const cid = fromHex(community_id);
-  const authors = new Set<string>();
-  const add = (derive: () => string) => {
-    try {
-      authors.add(derive());
-    } catch {
-      // A malformed entry derives nothing.
-    }
-  };
-  add(() => guestbookGroupKey(root, cid, root_epoch).pk);
-  add(() =>
-    typeof bundle.control_pk === "string" && HEX32_RE.test(bundle.control_pk)
-      ? bundle.control_pk
-      : controlGroupKey(root, cid, root_epoch).pk,
-  );
-  for (const channel of Array.isArray(bundle.channels) ? bundle.channels : []) {
-    const { id, key, epoch } = (channel ?? {}) as Partial<{ id: unknown; key: unknown; epoch: unknown }>;
-    if (typeof id !== "string" || !HEX32_RE.test(id) || typeof key !== "string" || !HEX32_RE.test(key)) continue;
-    if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 0) continue;
-    add(() => channelGroupKey(fromHex(key), fromHex(id), epoch).pk);
-  }
-  for (const id of publicChannelIds) {
-    if (typeof id !== "string" || !HEX32_RE.test(id)) continue;
-    add(() => channelGroupKey(root, fromHex(id), root_epoch).pk);
-  }
-  return [...authors];
-}
-
-/** One community to probe for its last activity. */
-export interface ActivityTarget {
-  cid: string;
-  /** Relays to probe, already filtered by the caller. */
-  relays: readonly string[];
-  /** Its stream addresses ({@link streamAuthors}). */
-  authors: readonly string[];
-}
-
-/** One REQ: up to {@link ACTIVITY_FILTERS_PER_REQ} last-wrap filters on one relay. */
-export interface ActivityBatch {
-  relay: string;
-  cids: string[];
-  filters: Filter[];
-}
-
-/**
- * Group activity probes per relay and chunk them into REQs. Each community gets
- * one `{ kinds: [1059], authors, until: now, limit: 1 }` filter on each of its
- * (normalised) relays, so communities sharing any relay share its REQs; the
- * caller takes the newest answer across relays ({@link activityByCommunity}).
- * Targets without relays or authors are skipped, and a repeated cid keeps only
- * its first probeable target.
- */
-export function activityBatches(targets: readonly ActivityTarget[], now: number): ActivityBatch[] {
-  const groups = new Map<string, ActivityTarget[]>();
-  const seen = new Set<string>();
-  for (const target of targets) {
-    if (seen.has(target.cid)) continue;
-    const relays = normalizedRelays(target.relays);
-    if (relays.length === 0 || target.authors.length === 0) continue;
-    seen.add(target.cid);
-    for (const relay of relays) {
-      const group = groups.get(relay) ?? [];
-      group.push(target);
-      groups.set(relay, group);
-    }
-  }
-  const batches: ActivityBatch[] = [];
-  for (const [relay, grouped] of groups) {
-    for (const part of chunk(grouped, ACTIVITY_FILTERS_PER_REQ)) {
-      batches.push({
-        relay,
-        cids: part.map((t) => t.cid),
-        filters: part.map((t) => ({ kinds: [WRAP_KIND], authors: [...new Set(t.authors)], until: now, limit: 1 })),
-      });
-    }
-  }
-  return batches;
-}
-
-/** A relay list normalised, deduplicated and sorted; unparseable URLs are dropped. */
-function normalizedRelays(relays: readonly string[]): string[] {
-  const out = new Set<string>();
-  for (const relay of relays) {
-    try {
-      out.add(normalizeRelayUrl(relay));
-    } catch {
-      // Not a relay URL.
-    }
-  }
-  return [...out].sort();
-}
-
-/**
- * The newest wrap time per community. Events dated after `now` are ignored:
- * any link holder can forge a future-dated guestbook wrap.
- */
-export function activityByCommunity(
-  targets: readonly ActivityTarget[],
-  events: Iterable<Pick<NostrEvent, "kind" | "pubkey" | "created_at">>,
-  now: number,
-): Map<string, number> {
-  const cidsByAuthor = new Map<string, string[]>();
-  for (const target of targets) {
-    for (const author of target.authors) {
-      const cids = cidsByAuthor.get(author) ?? [];
-      if (!cids.includes(target.cid)) cids.push(target.cid);
-      cidsByAuthor.set(author, cids);
-    }
-  }
-  const newest = new Map<string, number>();
-  for (const event of events) {
-    if (event.kind !== WRAP_KIND || event.created_at > now) continue;
-    for (const cid of cidsByAuthor.get(event.pubkey) ?? []) {
-      if (event.created_at > (newest.get(cid) ?? -Infinity)) newest.set(cid, event.created_at);
-    }
-  }
-  return newest;
-}
-
-/** A compact age for card signals: `5m`, `3h`, `12d`. Under a minute reads as `1m`. */
-export function formatAge(seconds: number): string {
-  if (seconds < 3_600) return `${Math.max(1, Math.floor(seconds / 60))}m`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h`;
-  return `${Math.floor(seconds / 86_400)}d`;
 }
 
 /** Split `list` into runs of at most `size`. */

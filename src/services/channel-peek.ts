@@ -8,8 +8,8 @@
 // `community_root` at `root_epoch` (CORD-02 §5); `controlKeyFor` gives both.
 // Each wrap must sit at that address with a valid outer signature before it is
 // decoded (decodeWrap checks the seal and author binding). The fold's live
-// channels give the count, its public ones the ids that widen the activity
-// probe.
+// channels give the count. The REQ goes to the bundle's own relays, filtered
+// and capped like card hints, else the stock relays.
 //
 // Anyone can publish at the control address, so the work is capped: at most
 // `PEEK_WRAP_LIMIT` distinct wraps are opened, a peek that receives more gives
@@ -29,10 +29,10 @@ import { EMPTY, Observable, catchError, defaultIfEmpty, defer, distinct, filter,
 import type { Filter, NostrEvent } from "applesauce-core/helpers";
 import { verifyEvent } from "applesauce-core/helpers";
 import type { ChannelView, ConcordClient, InviteBundle, JoinMaterial } from "@applesauce/concord";
-import { GIFT_WRAP_KIND, controlKeyFor, decodeWrap, foldControl } from "@applesauce/concord/helpers";
+import { GIFT_WRAP_KIND, STOCK_RELAYS, controlKeyFor, decodeWrap, filterRelays, foldControl } from "@applesauce/concord/helpers";
 import type { DecodedEvent } from "@applesauce/concord";
 import { previewMaterial } from "../helpers/preview-material";
-import { activityRelays } from "./discover-signals";
+import { CARD_HINT_LIMIT } from "./invite-bundles";
 import { getPreview } from "./community-preview";
 import { concordClient$ } from "./concord";
 import { pool } from "../nostr";
@@ -50,10 +50,9 @@ export const PEEK_WRAP_LIMIT = 500;
 /** Wraps opened between yields to the main thread. */
 export const PEEK_CHUNK = 50;
 
-/** What a peek learns: how many live channels, and which are public. */
+/** What a peek learns: how many live channels. */
 export interface ChannelPeek {
   count: number;
-  publicIds: string[];
 }
 
 /** What a card needs for a peek: the whole bundle, since it is the read material. */
@@ -74,10 +73,15 @@ export interface ChannelPeekDeps {
   verify?: (event: NostrEvent) => boolean;
 }
 
-/** Count live channels and collect the public ones. */
-export function summarizeChannels(channels: readonly { channel_id: string; private: boolean; deleted?: boolean }[]): ChannelPeek {
-  const live = channels.filter((channel) => !channel.deleted);
-  return { count: live.length, publicIds: live.filter((channel) => !channel.private).map((channel) => channel.channel_id) };
+/** The relays a community is peeked on: its own, filtered and capped like card hints, else stock relays. */
+export function peekRelays(relays: readonly string[] | undefined): string[] {
+  const own = filterRelays(Array.isArray(relays) ? [...relays] : []).slice(0, CARD_HINT_LIMIT);
+  return own.length ? own : STOCK_RELAYS;
+}
+
+/** Count live channels. */
+export function summarizeChannels(channels: readonly { deleted?: boolean }[]): ChannelPeek {
+  return { count: channels.filter((channel) => !channel.deleted).length };
 }
 
 /**
@@ -199,7 +203,7 @@ export function createChannelPeek(deps: ChannelPeekDeps) {
   function read$(card: PeekCard, control: string): Observable<ChannelPeek | undefined> {
     return defer(() =>
       deps.pool.request(
-        activityRelays(card.bundle.relays),
+        peekRelays(card.bundle.relays),
         [{ kinds: [GIFT_WRAP_KIND], authors: [control], limit: PEEK_WRAP_LIMIT }],
         { timeout: requestTimeoutMs, eventStore: null },
       ),
@@ -249,7 +253,7 @@ export function createChannelPeek(deps: ChannelPeekDeps) {
   }
 
   /**
-   * The channel count and public channel ids of `card`'s community. Emits once
+   * The channel count of `card`'s community. Emits once
    * and completes; completes without a value when the peek learned nothing.
    */
   function channelPeek$(card: PeekCard): Observable<ChannelPeek> {
@@ -321,5 +325,5 @@ function engineViews(cid: string): Observable<ChannelView[]> | undefined {
 
 const peek = createChannelPeek({ pool, engineViews });
 
-/** The channel count and public channel ids of a Discover card's community; see {@link createChannelPeek}. */
+/** The channel count of a Discover card's community; see {@link createChannelPeek}. */
 export const channelPeek$ = peek.channelPeek$;

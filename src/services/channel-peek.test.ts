@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NEVER, Observable, of, type Subscription } from "rxjs";
 import type { Filter, NostrEvent } from "applesauce-core/helpers";
 import type { InviteBundle } from "@applesauce/concord";
-import { controlKeyFor, createCommunity, decodeWrap, deriveConcordKeys, wrapForTarget } from "@applesauce/concord/helpers";
+import { STOCK_RELAYS, controlKeyFor, createCommunity, decodeWrap, deriveConcordKeys, wrapForTarget } from "@applesauce/concord/helpers";
 import { EditionFactory } from "@applesauce/concord/factories";
 import { PrivateKeySigner } from "applesauce-signers";
 import { toHex } from "../helpers/bytes";
@@ -17,7 +17,7 @@ vi.mock("./concord", async () => {
 });
 vi.mock("./community-preview", () => ({ getPreview: () => engine.preview }));
 
-const { channelPeek$: sharedPeek$, createChannelPeek, foldControlWraps, foldControlWraps$, peekKey, PEEK_TIMEOUT_MS, PEEK_TTL_MS, PEEK_WRAP_LIMIT } =
+const { channelPeek$: sharedPeek$, createChannelPeek, foldControlWraps, foldControlWraps$, peekKey, peekRelays, PEEK_TIMEOUT_MS, PEEK_TTL_MS, PEEK_WRAP_LIMIT } =
   await import("./channel-peek");
 type ChannelPeek = import("./channel-peek").ChannelPeek;
 type PeekCard = import("./channel-peek").PeekCard;
@@ -45,7 +45,7 @@ async function founded({ preSplit = false } = {}) {
   // An invite bundle carries read material only: no control_root.
   const { control_root: _staff, ...material } = full as Material;
   const bundle = { ...material, channels: [], held_roots: [] } as unknown as InviteBundle;
-  return { bundle, wraps, wrapAs, generalChannelId: genesis.generalChannelId };
+  return { bundle, wraps, wrapAs };
 }
 
 /** The same wrap with a zeroed signature, through JSON so no cached verification symbol rides along. */
@@ -71,9 +71,9 @@ afterEach(() => {
 });
 
 describe("foldControlWraps", () => {
-  it("counts the channels of real Control wraps and lists the public ones", async () => {
-    const { bundle, wraps, generalChannelId } = await founded();
-    expect(foldControlWraps(bundle, wraps, Date.now())).toEqual({ count: 1, publicIds: [generalChannelId] });
+  it("counts the channels of real Control wraps", async () => {
+    const { bundle, wraps } = await founded();
+    expect(foldControlWraps(bundle, wraps, Date.now())).toEqual({ count: 1 });
   });
 
   it("skips wraps off the control address, badly signed, or duplicated", async () => {
@@ -91,10 +91,10 @@ describe("foldControlWraps", () => {
   });
 
   it("peeks a pre-split bundle (no control_pk) at its root-derived control address", async () => {
-    const { bundle, wraps, generalChannelId } = await founded({ preSplit: true });
+    const { bundle, wraps } = await founded({ preSplit: true });
     expect("control_pk" in bundle).toBe(false);
     expect(wraps[0].pubkey).toBe(controlKeyFor(bundle).pk);
-    expect(foldControlWraps(bundle, wraps, Date.now())).toEqual({ count: 1, publicIds: [generalChannelId] });
+    expect(foldControlWraps(bundle, wraps, Date.now())).toEqual({ count: 1 });
   });
 
   it("rejects a channel edition sealed by a member who is not staff", async () => {
@@ -178,7 +178,7 @@ describe("createChannelPeek", () => {
     const pool = { request: () => { calls++; return of(...wraps); } };
     const peek = createChannelPeek({ pool, clock: () => clock });
     const card = { cid: bundle.community_id, bundle };
-    expect(watch(peek.channelPeek$(card)).seen).toEqual([{ count: 1, publicIds: [expect.any(String)] }]);
+    expect(watch(peek.channelPeek$(card)).seen).toEqual([{ count: 1 }]);
     clock += PEEK_TTL_MS - 1;
     expect(watch(peek.channelPeek$(card)).seen).toHaveLength(1);
     expect(calls).toBe(1);
@@ -205,7 +205,7 @@ describe("createChannelPeek", () => {
     };
     const peek = createChannelPeek({ pool });
     watch(peek.channelPeek$(fake));
-    expect(watch(peek.channelPeek$(card)).seen).toEqual([{ count: 1, publicIds: [real.generalChannelId] }]);
+    expect(watch(peek.channelPeek$(card)).seen).toEqual([{ count: 1 }]);
     expect(authors).toEqual([crafted.bundle.control_pk, real.bundle.control_pk]);
   });
 
@@ -261,8 +261,17 @@ describe("createChannelPeek", () => {
     ];
     const peek = createChannelPeek({ pool, engineViews: () => of([], views) as never });
     const state = watch(peek.channelPeek$(fakeCard()));
-    expect(state.seen).toEqual([{ count: 3, publicIds: ["a", "c"] }]);
+    expect(state.seen).toEqual([{ count: 3 }]);
     expect(pool.request).not.toHaveBeenCalled();
+  });
+});
+
+describe("peekRelays", () => {
+  it("caps the bundle's relays like card hints and falls back to stock relays", () => {
+    expect(peekRelays(["wss://1.test", "wss://2.test", "wss://3.test", "wss://4.test"])).toHaveLength(3);
+    expect(peekRelays([])).toEqual(STOCK_RELAYS);
+    expect(peekRelays(undefined)).toEqual(STOCK_RELAYS);
+    expect(peekRelays(["ws://127.0.0.1"])).toEqual(STOCK_RELAYS);
   });
 });
 
@@ -278,7 +287,7 @@ describe("the engine shortcut", () => {
     engine.client = active;
     engine.preview = { client: active, community: { channelViews$: of([{ channel_id: "a", private: false }]) } };
     const state = watch(sharedPeek$(fakeCard()));
-    expect(state.seen).toEqual([{ count: 1, publicIds: ["a"] }]);
+    expect(state.seen).toEqual([{ count: 1 }]);
     expect(sharedPool.request).not.toHaveBeenCalled();
   });
 
