@@ -37,6 +37,7 @@ import { toast, toastError, toastSuccess } from "../services/toasts";
 import { DmClientStatus } from "./dm/DmClientStatus";
 import { DmAutoDecryptToggle, DmEnabledToggle } from "./dm/DmEnabledToggle";
 import { ToggleCard } from "../components/ToggleCard";
+import { KeyExportSection } from "../components/KeyExport";
 import { messagesEnabled$ } from "../services/messages";
 
 const LOOKUP_RELAY_LIST_KIND = 10086;
@@ -707,6 +708,7 @@ function ProfilePage({ signer, pubkey }: PageProps) {
           {busy ? "Saving…" : "Save profile"}
         </button>
       </div>
+      <KeyExportSection />
     </>
   );
 }
