@@ -1,7 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router";
-import { AtSign, CheckCheck, Hash, Inbox, Loader2, Lock, LogIn, LogOut, Maximize2, Menu, MessageSquare, MessagesSquare, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
-import { usePreview, usePreviews } from "../hooks/use-preview";
+import { AtSign, CheckCheck, Hash, Eye, Inbox, Loader2, Lock, LogIn, LogOut, Maximize2, Menu, MessageSquare, MessagesSquare, Pin, PinOff, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
+import { usePreview, usePreviewPins, usePreviews } from "../hooks/use-preview";
+import { openPinnedPreview, pinPreview, unpinPreview } from "../services/preview-pins";
+import type { PinResolution, PreviewPin } from "../services/preview-pins";
 import { closePreview, joinPreview } from "../services/community-preview";
 import type { CommunityPreview } from "../services/community-preview";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
@@ -134,6 +136,7 @@ function Shell() {
     use$(() => client.communities$.pipe(map((states) => states.map((state) => state.material.community_id)), distinctUntilChanged(sameStrings)), [client]) ??
     NO_COMMUNITY_IDS;
   const previews = usePreviews();
+  const { pins, resolution: pinResolution } = usePreviewPins();
   // Saved memberships are usable before relay-list reconciliation; until then an
   // empty list does not mean the user has no communities.
   const restored = use$(client.restored$) ?? false;
@@ -260,6 +263,11 @@ function Shell() {
   ) === "forum";
   const viewingForumPost = selectedIsForum ? Boolean(searchParams.get("post")) : Boolean(searchParams.get("expand"));
   const activeCid = activeCommunity?.material.community_id;
+  // A pinned preview with no engine yet reopens from its invite when visited.
+  const selectedPin = !activeCommunity ? pins.find((pin) => pin.cid === selectedCid) : undefined;
+  useEffect(() => {
+    if (selectedPin) openPinnedPreview(selectedPin.cid);
+  }, [selectedPin]);
   // Return to the channel last opened in this community while it is still
   // accessible; otherwise fall back to the first accessible channel.
   const lastChannelId = activeCid ? getLastChannel(pubkey, activeCid) : undefined;
@@ -288,10 +296,14 @@ function Shell() {
           navOpen ? "max-md:translate-x-0" : "max-md:-translate-x-full"
         }`}
       >
-        {previews.map((preview) => (
+        {[
+          ...pins.map((pin) => previews.find((preview) => preview.community.communityId === pin.cid) ?? pin),
+          ...previews.filter((preview) => !pins.some((pin) => pin.cid === preview.community.communityId)),
+        ].map((entry) => "community" in entry ? (
           <PreviewRailIcon
-            key={preview.community.communityId}
-            preview={preview}
+            key={entry.community.communityId}
+            preview={entry}
+            pinned={pins.some((pin) => pin.cid === entry.community.communityId)}
             selectedCid={selectedCid}
             onOpen={(cid) => {
               navigate(`/c/${cid}`);
@@ -300,6 +312,21 @@ function Shell() {
             onJoined={(cid) => navigate(`/c/${cid}`)}
             onClosed={(cid) => {
               if (cid === selectedCid) navigate("/");
+            }}
+          />
+        ) : (
+          <PinnedRailIcon
+            key={entry.cid}
+            pin={entry}
+            failed={pinFailed(pinResolution.get(entry.cid))}
+            active={entry.cid === selectedCid}
+            onOpen={() => {
+              openPinnedPreview(entry.cid, { retry: true });
+              navigate(`/c/${entry.cid}`);
+              setNavOpen(false);
+            }}
+            onUnpinned={() => {
+              if (entry.cid === selectedCid) navigate("/");
             }}
           />
         ))}
@@ -463,8 +490,9 @@ function Shell() {
               onInvite={() => setModal("invite")}
               onSettings={() => navigate(`/c/${activeCommunity.material.community_id}/settings`)}
               onClosePreview={() => {
-                closePreview(activeCommunity.material.community_id);
+                // Leave first: a pinned preview's route would otherwise reopen it.
                 navigate("/");
+                closePreview(activeCommunity.material.community_id);
               }}
             />
           </div>
@@ -537,7 +565,16 @@ function Shell() {
           <div className="h-12 safe-topbar flex items-center px-4 border-b border-base-300 shadow-sm shrink-0 md:hidden">
             <MobileNavButton onClick={() => setNavOpen(true)} />
           </div>
-          {!restored ? (
+          {selectedPin ? (
+            <PinnedPreviewStatus
+              pin={selectedPin}
+              resolution={pinResolution.get(selectedPin.cid)}
+              onUnpin={() => {
+                void unpinPreview(selectedPin.cid);
+                navigate("/");
+              }}
+            />
+          ) : !restored ? (
             <div className="flex-1 flex items-center justify-center">
               <span className="loading loading-spinner text-base-content/40" aria-label="Loading communities" />
             </div>
@@ -676,8 +713,9 @@ function CommunityMenuItems({ community, onInvite, onSettings }: {
 }
 
 /** A community being previewed, set apart from joined ones by a dashed outline. */
-function PreviewRailIcon({ preview, selectedCid, onOpen, onJoined, onClosed }: {
+function PreviewRailIcon({ preview, pinned, selectedCid, onOpen, onJoined, onClosed }: {
   preview: CommunityPreview;
+  pinned: boolean;
   selectedCid: string | null;
   onOpen: (cid: string) => void;
   onJoined: (cid: string) => void;
@@ -699,7 +737,7 @@ function PreviewRailIcon({ preview, selectedCid, onOpen, onJoined, onClosed }: {
             ? "rounded-2xl before:content-[''] before:absolute before:-left-4 before:w-2 before:h-10 before:rounded-r before:bg-base-content"
             : "rounded-3xl"
         }`}
-        title={`Preview: ${name}`}
+        title={`${pinned ? "Pinned preview" : "Preview"}: ${name}`}
         aria-haspopup="menu"
         onClick={() => onOpen(cid)}
       >
@@ -712,14 +750,101 @@ function PreviewRailIcon({ preview, selectedCid, onOpen, onJoined, onClosed }: {
           }}>
             <LogIn size={18} aria-hidden="true" /> Join
           </ContextMenuItem>
+          {pinned ? (
+            <ContextMenuItem onSelect={() => void unpinPreview(cid)}>
+              <PinOff size={18} aria-hidden="true" /> Unpin
+            </ContextMenuItem>
+          ) : preview.link && (
+            <ContextMenuItem onSelect={() => {
+              pinPreview(cid).catch((error: unknown) => toastError(error, "Could not pin"));
+            }}>
+              <Pin size={18} aria-hidden="true" /> Pin
+            </ContextMenuItem>
+          )}
           <ContextMenuItem onSelect={() => {
-            closePreview(cid);
             onClosed(cid);
+            closePreview(cid);
           }}>
             <X size={18} aria-hidden="true" /> Close preview
           </ContextMenuItem>
         </ContextMenu>
       )}
+    </div>
+  );
+}
+
+function pinFailed(resolution: PinResolution | undefined): boolean {
+  return resolution !== undefined && resolution !== "loading";
+}
+
+const PIN_FAILURE: Record<Exclude<PinResolution, "loading">, string> = {
+  revoked: "Invite revoked",
+  missing: "Invite not found",
+  invalid: "Invite invalid",
+};
+
+/** A pinned preview not open yet: it reopens from its invite link when opened. */
+function PinnedRailIcon({ pin, failed, active, onOpen, onUnpinned }: {
+  pin: PreviewPin;
+  failed: boolean;
+  active: boolean;
+  onOpen: () => void;
+  onUnpinned: () => void;
+}) {
+  const menu = useContextMenu();
+  return (
+    <div className="relative w-12 h-12 shrink-0">
+      <button
+        {...menu.triggerProps}
+        className={`w-full h-full relative overflow-hidden flex items-center justify-center font-semibold text-lg bg-base-200 border-2 border-dashed transition-all select-none [-webkit-touch-callout:none] hover:rounded-2xl ${
+          failed ? "border-error/60 text-base-content/50" : "border-base-content/40 text-base-content"
+        } ${
+          active
+            ? "rounded-2xl before:content-[''] before:absolute before:-left-4 before:w-2 before:h-10 before:rounded-r before:bg-base-content"
+            : "rounded-3xl"
+        }`}
+        title={`Pinned preview: ${pin.name}`}
+        aria-haspopup="menu"
+        onClick={onOpen}
+      >
+        {pin.name.slice(0, 2).toUpperCase()}
+      </button>
+      {menu.anchor && (
+        <ContextMenu anchor={menu.anchor} label={pin.name} triggerRef={menu.triggerRef} onClose={menu.close}>
+          <ContextMenuItem onSelect={onOpen}><Eye size={18} aria-hidden="true" /> Open</ContextMenuItem>
+          <ContextMenuItem onSelect={() => {
+            void unpinPreview(pin.cid);
+            onUnpinned();
+          }}>
+            <PinOff size={18} aria-hidden="true" /> Unpin
+          </ContextMenuItem>
+        </ContextMenu>
+      )}
+    </div>
+  );
+}
+
+/** The main area while a pinned preview reopens, or why it could not. */
+function PinnedPreviewStatus({ pin, resolution, onUnpin }: {
+  pin: PreviewPin;
+  resolution: PinResolution | undefined;
+  onUnpin: () => void;
+}) {
+  if (!resolution || resolution === "loading") {
+    return (
+      <div className="flex-1 flex items-center justify-center">
+        <span className="loading loading-spinner text-base-content/40" aria-label={`Opening ${pin.name}`} />
+      </div>
+    );
+  }
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center p-10">
+      <h2 className="text-xl font-bold m-0">{pin.name}</h2>
+      <p role="alert" className="text-error m-0">{PIN_FAILURE[resolution]}</p>
+      <div className="flex flex-wrap justify-center gap-3">
+        <button className="btn btn-primary" onClick={() => openPinnedPreview(pin.cid, { retry: true })}>Retry</button>
+        <button className="btn btn-ghost" onClick={onUnpin}>Unpin</button>
+      </div>
     </div>
   );
 }
@@ -1120,7 +1245,7 @@ function MentionsView({
                         {isNew && <span className="ml-auto size-2 shrink-0 self-center rounded-full bg-error" title="Unread" data-unread-mention />}
                       </div>
                       <div className="text-base-content/90 break-words">
-                        <MessageContent community={community} channelId={m.channelId} text={m.content} attachments={m.attachments} emojiTags={m.emojiTags} mentionSource={m.raw} collapse={false} />
+                        <MessageContent community={community} channelId={m.channelId} text={m.content} attachments={m.attachments} emojiTags={m.emojiTags} mentionSource={m.raw} collapse={false} embeds={false} />
                       </div>
                     </div>
                   </button>

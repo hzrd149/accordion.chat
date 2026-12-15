@@ -412,7 +412,7 @@ export function JoinModal({
           {busy ? "Hide" : "Cancel"}
         </button>
         {preview.status === "ready" && !alreadyMember && !started && (
-          <button className="btn" onClick={() => onPreview(openPreview(client, preview.bundle))}>
+          <button className="btn" onClick={() => onPreview(openPreview(client, preview.bundle, link.trim()))}>
             <Eye size={18} aria-hidden="true" />
             Preview
           </button>

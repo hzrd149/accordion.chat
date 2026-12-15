@@ -17,6 +17,7 @@ import { selectEnvelopeBackend } from "./envelope-backend";
 import type { EnvelopeBackend } from "./envelope-backend";
 import { attachEnvelopeFileMaintenance, resumeSqliteErasures } from "./sqlite/maintenance";
 import { closeAllPreviews } from "./community-preview";
+import { attachPreviewPins } from "./preview-pins";
 
 export interface ConcordState {
   client: ConcordClient | null;
@@ -149,6 +150,8 @@ function openSession(account: NonNullable<typeof accounts.active>, backend: Enve
     detach.add(client.communityListDirty$.pipe(distinctUntilChanged()).subscribe((dirty) => {
       if (!dirty) update(current, { syncError: undefined });
     }));
+    // Pinned previews keep their invite links in this account's device-encrypted storage.
+    detach.add(attachPreviewPins(client, storage));
     detach.add(attachVoiceGc(client));
     detach.add(attachUserIndexGc(client));
     detach.add(observeConcordSync(client));

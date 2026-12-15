@@ -69,6 +69,7 @@ vi.mock("../src/services/signer-activity", () => ({ observeSigner: vi.fn() }));
 vi.mock("../src/voice/registry", () => ({ attachVoiceGc: () => vi.fn() }));
 vi.mock("../src/services/user-search", () => ({ attachUserIndexGc: () => vi.fn() }));
 vi.mock("../src/services/concord-sync-activity", () => ({ observeConcordSync: () => vi.fn() }));
+vi.mock("../src/services/preview-pins", () => ({ attachPreviewPins: () => vi.fn() }));
 vi.mock("../src/services/concord-media", () => ({
   attachMediaGc: () => vi.fn(), createMediaTransport: vi.fn(), retireLegacyImageCache: async () => {},
 }));

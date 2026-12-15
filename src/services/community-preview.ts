@@ -5,7 +5,8 @@
 // root, records membership and publishes the Join; the preview is then discarded.
 //
 // Several previews may be open at once, keyed by community id, held in memory
-// only: their material is never persisted.
+// only: their material is never persisted. A pinned preview (services/preview-pins.ts)
+// persists only its device-encrypted invite link and reopens by resolving it again.
 import { BehaviorSubject } from "rxjs";
 import type { Subscription } from "rxjs";
 import { ConcordCommunity, logger } from "@applesauce/concord";
@@ -16,6 +17,8 @@ import { createMediaTransport } from "./concord-media";
 
 export interface CommunityPreview {
   bundle: InviteBundle;
+  /** The invite link the bundle came from, when known; pinning needs it. */
+  link?: string;
   community: ConcordCommunity;
   /** The client whose account is previewing; a different account never sees it. */
   client: ConcordClient;
@@ -44,10 +47,14 @@ export function getPreview(cid: string | undefined): CommunityPreview | undefine
  * A community already joined or already previewed by this client keeps its engine;
  * its id is returned unchanged.
  */
-export function openPreview(client: ConcordClient, bundle: InviteBundle): string {
+export function openPreview(client: ConcordClient, bundle: InviteBundle, link?: string): string {
   const cid = bundle.community_id;
   if (client.getCommunity(cid)) return cid;
-  if (getPreview(cid)?.client === client) return cid;
+  const open = getPreview(cid);
+  if (open?.client === client) {
+    if (link && !open.link) update((previews) => previews.set(cid, { ...open, link }));
+    return cid;
+  }
   closePreview(cid);
   const community = new ConcordCommunity({
     material: previewMaterial(bundle),
@@ -61,11 +68,11 @@ export function openPreview(client: ConcordClient, bundle: InviteBundle): string
     historySync: "off",
     logger: logger.extend("accordion:preview"),
   });
-  const preview: CommunityPreview = { bundle, community, client };
+  const preview: CommunityPreview = { bundle, link, community, client };
   update((previews) => previews.set(cid, preview));
   // Joined by another route (e.g. the Join modal): the joined engine takes over.
   watchers.set(cid, client.communities$.subscribe(() => {
-    if (client.getCommunity(cid) && getPreview(cid) === preview) closePreview(cid);
+    if (client.getCommunity(cid) && getPreview(cid)?.community === community) closePreview(cid);
   }));
   void community.start().catch((error: unknown) => {
     const current = getPreview(cid);
@@ -97,6 +104,6 @@ export async function joinPreview(cid: string): Promise<string> {
   const preview = getPreview(cid);
   if (!preview) throw new Error("No community preview is open");
   const community = await preview.client.joinByBundle(preview.bundle);
-  if (getPreview(cid) === preview) closePreview(cid);
+  if (getPreview(cid)?.community === preview.community) closePreview(cid);
   return community.communityId;
 }
