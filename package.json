@@ -43,6 +43,7 @@
     "livekit-client": "2.25.0",
     "lucide-react": "^1.89.0",
     "nostr-idb": "^6.2.0",
+    "nostr-social-graph": "1.0.36",
     "nostr-tools": "^2.26.1",
     "nostr-wasm": "^0.1.0",
     "react": "^19.3.1",
