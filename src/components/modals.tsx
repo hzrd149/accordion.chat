@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Subscription } from "rxjs";
-import { Check, Eye, KeyRound, Lock, X } from "lucide-react";
+import { Check, ClipboardPaste, Eye, KeyRound, Lock, X } from "lucide-react";
 import { use$, useActiveAccount } from "applesauce-react/hooks";
 import { useConcord } from "../hooks/use-concord";
 import { useCommunity } from "../hooks/use-community";
@@ -228,6 +228,9 @@ export function JoinModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [completed, setCompleted] = useState(0);
+  const [pasteError, setPasteError] = useState("");
+  // Clipboard reads need a secure context and browser support (absent in some WebViews).
+  const canPaste = typeof navigator !== "undefined" && typeof navigator.clipboard?.readText === "function";
   // Signer requests with an id at or after this one were made during this join attempt.
   const [firstRequest, setFirstRequest] = useState<number | null>(null);
   const allRequests = use$(signerRequests$);
@@ -303,6 +306,23 @@ export function JoinModal({
 
   const pending = requests.filter((request) => request.status === "pending");
 
+  function changeLink(value: string) {
+    setLink(value);
+    setError("");
+    setPasteError("");
+    setCompleted(0);
+    setFirstRequest(null);
+  }
+  async function paste() {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (text) changeLink(text);
+      else setPasteError("Clipboard is empty");
+    } catch {
+      setPasteError("Clipboard access was blocked");
+    }
+  }
+
   return (
     <Modal className="max-w-2xl" onClose={() => { if (!busy) onClose(); }}>
       <h2 className="text-lg font-bold">Join a community</h2>
@@ -310,18 +330,22 @@ export function JoinModal({
       <fieldset disabled={busy}>
         <div className="mb-4">
           <label className="label text-xs font-semibold uppercase opacity-70">Invite link</label>
-          <input
-            className="input input-bordered w-full"
-            value={link}
-            onChange={(e) => {
-              setLink(e.target.value);
-              setError("");
-              setCompleted(0);
-              setFirstRequest(null);
-            }}
-            placeholder="https://…/invite/naddr…#…"
-            autoFocus
-          />
+          <div className="join w-full">
+            <input
+              className="input input-bordered join-item w-full"
+              value={link}
+              onChange={(e) => changeLink(e.target.value)}
+              placeholder="https://…/invite/naddr…#…"
+              autoFocus
+            />
+            {canPaste && (
+              <button type="button" className="btn join-item" title="Paste from clipboard" onClick={paste}>
+                <ClipboardPaste size={18} aria-hidden="true" />
+                Paste
+              </button>
+            )}
+          </div>
+          {pasteError && <p role="alert" className="text-error text-xs mt-1">{pasteError}</p>}
         </div>
       </fieldset>
       <InvitePreviewCard preview={preview} />
