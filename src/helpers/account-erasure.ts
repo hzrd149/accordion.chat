@@ -138,6 +138,10 @@ export async function eraseAccountData(pubkey: string, options: ErasureOptions =
   if (names.includes("concord:drafts:v1")) {
     steps.push(() => removeRecords(factory, "concord:drafts:v1", ["drafts", "files"], (key) => draftAccount(key) === pubkey));
   }
+  if (names.includes("accordion:social-graph")) {
+    // Public follow-graph snapshot, keyed by account pubkey (services/social-graph.ts).
+    steps.push(() => removeRecords(factory, "accordion:social-graph", ["snapshots"], (key) => key === pubkey));
+  }
   if (names.includes("accordion:concord:v1")) {
     steps.push(() => removeRecords(factory, "accordion:concord:v1", ["records"], (key) =>
       typeof key === "string" && (
