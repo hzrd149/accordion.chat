@@ -570,7 +570,7 @@ function Shell() {
               pin={selectedPin}
               resolution={pinResolution.get(selectedPin.cid)}
               onUnpin={() => {
-                void unpinPreview(selectedPin.cid);
+                unpinPreview(selectedPin.cid).catch((error: unknown) => toastError(error, "Could not unpin"));
                 navigate("/");
               }}
             />
@@ -751,7 +751,7 @@ function PreviewRailIcon({ preview, pinned, selectedCid, onOpen, onJoined, onClo
             <LogIn size={18} aria-hidden="true" /> Join
           </ContextMenuItem>
           {pinned ? (
-            <ContextMenuItem onSelect={() => void unpinPreview(cid)}>
+            <ContextMenuItem onSelect={() => void unpinPreview(cid).catch((error: unknown) => toastError(error, "Could not unpin"))}>
               <PinOff size={18} aria-hidden="true" /> Unpin
             </ContextMenuItem>
           ) : preview.link && (
@@ -813,7 +813,7 @@ function PinnedRailIcon({ pin, failed, active, onOpen, onUnpinned }: {
         <ContextMenu anchor={menu.anchor} label={pin.name} triggerRef={menu.triggerRef} onClose={menu.close}>
           <ContextMenuItem onSelect={onOpen}><Eye size={18} aria-hidden="true" /> Open</ContextMenuItem>
           <ContextMenuItem onSelect={() => {
-            void unpinPreview(pin.cid);
+            unpinPreview(pin.cid).catch((error: unknown) => toastError(error, "Could not unpin"));
             onUnpinned();
           }}>
             <PinOff size={18} aria-hidden="true" /> Unpin
