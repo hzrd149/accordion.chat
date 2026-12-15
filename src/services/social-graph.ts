@@ -30,6 +30,11 @@ export const SOCIAL_GRAPH_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const CRAWL_HOPS = NETWORK_MAX_DISTANCE - 1;
 const MUTE_LIST_KIND = 10000;
 const OUTBOX_TIMEOUT_MS = 3000;
+const MUTE_TIMEOUT_MS = 3000;
+/** A crawl missing more than this share of the requested lists is not saved. */
+const MAX_MISSING_RATIO = 0.2;
+/** Caps hub accounts' follow lists in the saved snapshot. */
+const SNAPSHOT_MAX_EDGES_PER_NODE = 1000;
 
 /** One IndexedDB record, keyed by the account pubkey. */
 export interface SocialGraphSnapshot {
@@ -46,6 +51,49 @@ export interface SocialGraphServiceStatus {
   /** Unix milliseconds of the graph's last complete crawl. */
   updatedAt?: number;
   error?: string;
+}
+
+/** The read-only graph surface `inNetwork` (helpers/discover.ts) needs. */
+export type SocialGraphReader = Pick<SocialGraph, "getRoot" | "getFollowDistance" | "getMutedByUser">;
+
+/**
+ * An immutable view of the viewer's network, derived once per recalculation.
+ * Consumers never touch the live `SocialGraph`, which keeps changing during a crawl.
+ */
+export interface SocialGraphView {
+  root: string;
+  /** Increments with every publish, so each value is a new object. */
+  version: number;
+  /** Pubkeys at follow distance ≤ `NETWORK_MAX_DISTANCE`, the root included; mutes not removed. */
+  network: ReadonlySet<string>;
+  /** Pubkeys on the viewer's public mute list. */
+  muted: ReadonlySet<string>;
+  /** Users known to the graph (developer diagnostics). */
+  users: number;
+  /** A frozen reader over the sets above, for `inNetwork(view.graph, pk, viewer, view.muted)`. */
+  graph: SocialGraphReader;
+}
+
+/** The Network-scope trust check: the viewer, or anyone within the network the viewer has not muted. */
+export function isInNetwork(view: SocialGraphView | undefined, pubkey: string): boolean {
+  if (!view) return false;
+  return pubkey === view.root || (view.network.has(pubkey) && !view.muted.has(pubkey));
+}
+
+function deriveView(graph: SocialGraph, root: string, version: number): SocialGraphView {
+  const distances = new Map<string, number>([[root, 0]]);
+  for (let distance = 1; distance <= NETWORK_MAX_DISTANCE; distance++) {
+    for (const pubkey of graph.getUsersByFollowDistance(distance)) if (!distances.has(pubkey)) distances.set(pubkey, distance);
+  }
+  const network: ReadonlySet<string> = new Set(distances.keys());
+  const muted = graph.getMutedByUser(root);
+  const none = new Set<string>();
+  const reader: SocialGraphReader = Object.freeze({
+    getRoot: () => root,
+    getFollowDistance: (pubkey: string) => distances.get(pubkey) ?? 1000,
+    getMutedByUser: (user: string) => new Set(user === root ? muted : none),
+  });
+  return Object.freeze({ root, version, network, muted: muted as ReadonlySet<string>, users: graph.size().users, graph: reader });
 }
 
 /** Whether a snapshot from `updatedAt` must be re-crawled. */
@@ -69,7 +117,11 @@ export function openSnapshotDatabase(factory: IDBFactory): Promise<IDBDatabase> 
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(SOCIAL_GRAPH_STORE)) req.result.createObjectStore(SOCIAL_GRAPH_STORE);
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      // Never block a later schema upgrade or database deletion.
+      req.result.onversionchange = () => req.result.close();
+      resolve(req.result);
+    };
     req.onerror = () => reject(req.error);
     req.onblocked = () => reject(new Error("Social graph storage is blocked by another tab"));
   });
@@ -102,6 +154,8 @@ export interface SocialGraphDeps {
   /** The active account's pubkey; a change away from the loaded account resets the service. */
   activePubkey$: Observable<string | undefined>;
   now: () => number;
+  /** How long a crawl waits for the viewer's mute list before starting without it. */
+  muteTimeoutMs?: number;
 }
 
 interface Session {
@@ -111,22 +165,34 @@ interface Session {
   db?: Promise<IDBDatabase>;
   updatedAt?: number;
   crawling: boolean;
+  /** Events waiting for the next serialized apply + recalculation. */
+  pending: NostrEvent[];
+  /** The serialized mutate-then-recalculate chain; the graph is never mutated during a recalculation. */
+  chain: Promise<void>;
+  /** Settles once the first mute list was applied, the mute source ended, or the timeout passed. */
+  mutesReady: Promise<void>;
   subscriptions: Subscription;
   ready: Promise<void>;
   close: () => Promise<void>;
 }
 
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
 export function createSocialGraphService(deps: SocialGraphDeps) {
-  const socialGraph$ = new BehaviorSubject<SocialGraph | undefined>(undefined);
+  const socialGraph$ = new BehaviorSubject<SocialGraphView | undefined>(undefined);
   const socialGraphStatus$ = new BehaviorSubject<SocialGraphServiceStatus>({ state: "idle" });
   let session: Session | undefined;
   let watching: Subscription | undefined;
+  let active: string | undefined;
+  let version = 0;
 
   const setStatus = (owner: Session, status: SocialGraphServiceStatus) => {
     if (owner === session && !owner.closed) socialGraphStatus$.next(status);
   };
+  /** Only called between recalculations, so the copied sets are always complete. */
   const publish = (owner: Session) => {
-    if (owner === session && !owner.closed && owner.graph) socialGraph$.next(owner.graph);
+    if (owner !== session || owner.closed || !owner.graph) return;
+    socialGraph$.next(deriveView(owner.graph, owner.pubkey, ++version));
   };
 
   async function dispose(owner: Session) {
@@ -141,63 +207,107 @@ export function createSocialGraphService(deps: SocialGraphDeps) {
     db?.close();
   }
 
-  function crawl(owner: Session) {
+  /** Apply every queued event in one synchronous step, then recalculate and publish. */
+  function flush(owner: Session): Promise<void> {
+    const next = owner.chain.then(async () => {
+      const graph = owner.graph;
+      if (owner.closed || !graph || !owner.pending.length) return;
+      // Mute lists first, so a muted follow's contact list in the same batch is dropped.
+      const batch = owner.pending.splice(0).sort((a, b) => (a.kind === MUTE_LIST_KIND ? 0 : 1) - (b.kind === MUTE_LIST_KIND ? 0 : 1));
+      // Every author the loader returns is inside the crawl, so accept them before their distance is known.
+      if (!graph.handleEvent(batch, true)) return;
+      await recalculate(graph);
+      publish(owner);
+    });
+    owner.chain = next.catch(() => {});
+    return next;
+  }
+
+  async function persist(owner: Session, graph: SocialGraph, updatedAt: number) {
+    const lease = accountStorageLease(owner.pubkey);
+    try {
+      const bytes = await graph.toBinary(undefined, undefined, NETWORK_MAX_DISTANCE, SNAPSHOT_MAX_EDGES_PER_NODE);
+      const db = await owner.db;
+      // Checked and tracked in one synchronous step: sign-out either refuses the write or awaits it.
+      lease();
+      if (owner.closed || !db) return;
+      await lease.track(writeSnapshot(db, { root: owner.pubkey, bytes, updatedAt }));
+    } catch (error) {
+      if (!owner.closed) console.warn("Could not save the social graph", error);
+    }
+  }
+
+  async function crawl(owner: Session) {
     if (owner.closed || owner.crawling || !owner.graph) return;
     const graph = owner.graph;
     owner.crawling = true;
-    const lease = accountStorageLease(owner.pubkey);
     let progress: SocialGraphStatus | undefined;
-    setStatus(owner, { state: "loading", updatedAt: owner.updatedAt });
-    const recalc = async () => {
-      await recalculate(graph);
-      publish(owner);
-    };
-    const finish = async () => {
+    try {
+      setStatus(owner, { state: "loading", updatedAt: owner.updatedAt });
+      await owner.mutesReady;
+      const relays = await deps.outboxes(owner.pubkey).catch(() => [] as string[]);
+      if (owner.closed) return;
+      const run = new Subscription();
+      owner.subscriptions.add(run);
+      await new Promise<void>((resolve, reject) => {
+        // Closing the session ends the run, which settles this wait.
+        run.add(() => resolve());
+        const { events$, status$ } = deps.loader({ pubkey: owner.pubkey, relays, distance: CRAWL_HOPS });
+        // Both in the same tick so they share one load.
+        run.add(status$.subscribe({
+          next: (status) => {
+            progress = status;
+            setStatus(owner, { state: "loading", progress, updatedAt: owner.updatedAt });
+          },
+          error: reject,
+        }));
+        run.add(events$.pipe(
+          tap((event) => owner.pending.push(event)),
+          auditTime(500),
+          map(() => undefined),
+          endWith(undefined),
+          concatMap(() => flush(owner)),
+        ).subscribe({ complete: () => resolve(), error: reject }));
+      }).finally(() => {
+        owner.subscriptions.remove(run);
+        run.unsubscribe();
+      });
+      if (owner.closed) return;
+      // A crawl that missed most lists (relay failures) is kept in memory but not saved,
+      // so the next visit crawls again; an account with no follow list just ends empty.
+      if (progress && progress.found > 0 && progress.missing <= progress.requested * MAX_MISSING_RATIO) {
+        owner.updatedAt = deps.now();
+        setStatus(owner, { state: "ready", progress, updatedAt: owner.updatedAt });
+        await persist(owner, graph, owner.updatedAt);
+      } else {
+        setStatus(owner, { state: "ready", progress, updatedAt: owner.updatedAt });
+      }
+    } catch (error) {
+      setStatus(owner, { state: owner.updatedAt ? "ready" : "error", progress, updatedAt: owner.updatedAt, error: message(error) });
+    } finally {
       owner.crawling = false;
-      if (owner.closed) return;
-      // Nothing found means every relay failed or the account has no follow
-      // list: keep the previous snapshot and try again on the next visit.
-      if (!progress?.found) {
-        setStatus(owner, { state: owner.updatedAt ? "ready" : "error", progress, updatedAt: owner.updatedAt,
-          error: owner.updatedAt ? undefined : "No follow lists found" });
-        return;
-      }
-      owner.updatedAt = deps.now();
-      setStatus(owner, { state: "ready", progress, updatedAt: owner.updatedAt });
-      try {
-        const bytes = await graph.toBinary(undefined, undefined, NETWORK_MAX_DISTANCE);
-        const db = await owner.db;
-        lease();
-        if (owner.closed || !db) return;
-        await lease.track(writeSnapshot(db, { root: owner.pubkey, bytes, updatedAt: owner.updatedAt }));
-      } catch (error) {
-        if (!owner.closed) console.warn("Could not save the social graph", error);
-      }
-    };
-    void deps.outboxes(owner.pubkey).catch(() => [] as string[]).then((relays) => {
-      if (owner.closed) return;
-      const { events$, status$ } = deps.loader({ pubkey: owner.pubkey, relays, distance: CRAWL_HOPS });
-      // Both in the same tick so they share one load.
-      owner.subscriptions.add(status$.subscribe((status) => {
-        progress = status;
-        setStatus(owner, { state: "loading", progress, updatedAt: owner.updatedAt });
-      }));
-      owner.subscriptions.add(events$.pipe(
-        // Every author the loader returns is inside the crawl, so accept them before their distance is known.
-        tap((event) => graph.handleEvent(event, true)),
-        auditTime(500),
-        map(() => undefined),
-        endWith(undefined),
-        concatMap(recalc),
-      ).subscribe({
-        complete: () => void finish(),
-        error: (error: unknown) => {
-          owner.crawling = false;
-          setStatus(owner, { state: owner.updatedAt ? "ready" : "error", progress, updatedAt: owner.updatedAt,
-            error: error instanceof Error ? error.message : String(error) });
-        },
-      }));
-    });
+    }
+  }
+
+  function watchMutes(owner: Session) {
+    let settle!: () => void;
+    owner.mutesReady = new Promise<void>((resolve) => { settle = resolve; });
+    const timer = setTimeout(settle, deps.muteTimeoutMs ?? MUTE_TIMEOUT_MS);
+    const done = () => { clearTimeout(timer); settle(); };
+    owner.subscriptions.add(done);
+    // Public mute-list entries exclude authors the viewer muted from Network listings.
+    owner.subscriptions.add(deps.muteList$(owner.pubkey).subscribe({
+      next: (event) => {
+        if (!event) return;
+        owner.pending.push(event);
+        void flush(owner).catch((error: unknown) => console.warn("Could not apply the mute list", error)).finally(done);
+      },
+      error: (error: unknown) => {
+        console.warn("Could not load the mute list", error);
+        done();
+      },
+      complete: () => void owner.chain.then(done),
+    }));
   }
 
   async function start(owner: Session) {
@@ -227,41 +337,44 @@ export function createSocialGraphService(deps: SocialGraphDeps) {
     }
     if (owner.closed) return;
     owner.graph = graph ?? new SocialGraph(owner.pubkey);
-    // Public mute-list entries exclude authors the viewer muted from Network listings.
-    owner.subscriptions.add(deps.muteList$(owner.pubkey).subscribe((event) => {
-      if (event && owner.graph?.handleEvent(event, true)) publish(owner);
-    }));
     publish(owner);
-    if (needsRefresh(owner.updatedAt, deps.now())) crawl(owner);
+    watchMutes(owner);
+    if (needsRefresh(owner.updatedAt, deps.now())) void crawl(owner);
     else setStatus(owner, { state: "ready", updatedAt: owner.updatedAt });
   }
 
   /** Start (once per account) restoring and, when stale, crawling the viewer's graph. */
   function ensureSocialGraph(pubkey: string): Promise<void> {
-    watching ??= deps.activePubkey$.pipe(distinctUntilChanged()).subscribe((active) => {
-      if (session && session.pubkey !== active) void session.close().catch(console.warn);
+    watching ??= deps.activePubkey$.pipe(distinctUntilChanged()).subscribe({
+      next: (value) => {
+        active = value;
+        if (session && session.pubkey !== value) void session.close().catch(console.warn);
+      },
+      error: (error: unknown) => console.warn("Social graph lost the active account", error),
     });
+    // Only the active account's graph may load: a stale caller must not open storage for another account.
+    if (pubkey !== active) return Promise.resolve();
     if (session?.pubkey === pubkey && !session.closed) {
       const owner = session;
       // A long-lived tab re-crawls once the snapshot ages out.
       return owner.ready.then(() => {
-        if (!owner.crawling && needsRefresh(owner.updatedAt, deps.now())) crawl(owner);
+        if (!owner.crawling && needsRefresh(owner.updatedAt, deps.now())) void crawl(owner);
       });
     }
     if (session) void session.close().catch(console.warn);
     const owner: Session = {
-      pubkey, closed: false, crawling: false, subscriptions: new Subscription(),
-      ready: Promise.resolve(), close: () => dispose(owner),
+      pubkey, closed: false, crawling: false, pending: [], chain: Promise.resolve(), mutesReady: Promise.resolve(),
+      subscriptions: new Subscription(), ready: Promise.resolve(), close: () => dispose(owner),
     };
     try {
       owner.close = registerAccountResource(pubkey, () => dispose(owner));
     } catch (error) {
-      socialGraphStatus$.next({ state: "error", error: error instanceof Error ? error.message : String(error) });
+      socialGraphStatus$.next({ state: "error", error: message(error) });
       return Promise.resolve();
     }
     session = owner;
     owner.ready = start(owner).catch((error: unknown) => {
-      setStatus(owner, { state: "error", error: error instanceof Error ? error.message : String(error) });
+      setStatus(owner, { state: "error", error: message(error) });
     });
     return owner.ready;
   }
@@ -280,7 +393,7 @@ const service = createSocialGraphService({
   now: () => Date.now(),
 });
 
-/** The viewer's graph; re-emits the same instance whenever distances or mutes change. */
+/** The viewer's immutable network view; a new object with a higher `version` after every recalculation. */
 export const socialGraph$ = service.socialGraph$;
 export const socialGraphStatus$ = service.socialGraphStatus$;
 export const ensureSocialGraph = service.ensureSocialGraph;
