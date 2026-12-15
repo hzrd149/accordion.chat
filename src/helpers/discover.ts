@@ -51,17 +51,24 @@ export interface ExtractedInviteLink {
   linkSigner: string;
 }
 
-/** The first secret-carrying invite link in `content` that Concord can parse. */
-export function extractInviteLink(content: string): ExtractedInviteLink | null {
-  for (const match of content.match(INVITE_URL_RE) ?? []) {
+/** Every secret-carrying invite link in `content` that Concord can parse, with its offset. */
+export function findInviteLinks(content: string): (ExtractedInviteLink & { index: number })[] {
+  const found: (ExtractedInviteLink & { index: number })[] = [];
+  for (const match of content.matchAll(INVITE_URL_RE)) {
     try {
-      const { linkSigner } = parseInviteLink(match);
-      return { link: match, linkSigner };
+      const { linkSigner } = parseInviteLink(match[0]);
+      found.push({ link: match[0], linkSigner, index: match.index });
     } catch {
       // Not a readable link; try the next match.
     }
   }
-  return null;
+  return found;
+}
+
+/** The first secret-carrying invite link in `content` that Concord can parse. */
+export function extractInviteLink(content: string): ExtractedInviteLink | null {
+  const [first] = findInviteLinks(content);
+  return first ? { link: first.link, linkSigner: first.linkSigner } : null;
 }
 
 /** One kind-3314 listing: the newest standing copy of a link by one sharer. */

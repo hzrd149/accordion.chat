@@ -6,6 +6,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import type { Link, Nodes, Root } from "mdast";
+import { labelInviteLinks } from "./invite-cards";
 
 // singleTilde off: "~5 minutes" must not start a strikethrough; only ~~text~~ does.
 const processor = unified().use(remarkParse).use(remarkGfm, { singleTilde: false });
@@ -55,11 +56,14 @@ export function safeLinkHref(url: string, label: string): string | undefined {
   return parsed.href;
 }
 
-/** A message's text without markdown syntax, blocks joined by spaces, for one-line previews. */
+/** A message's text without markdown syntax, blocks joined by spaces, for one-line previews.
+ *  Invite links outside code read as "Invite link". */
 export function markdownPreview(text: string): string {
   const flatten = (node: Nodes): string => {
     if (node.type === "break") return " ";
     if (node.type === "image") return node.alt ?? "";
+    // Invite links carry secrets and are long; previews name them instead.
+    if (node.type === "text") return labelInviteLinks(node.value);
     if ("value" in node && typeof node.value === "string") return node.value;
     if (!("children" in node)) return "";
     const block = node.type === "root" || node.type === "list" || node.type === "listItem" || node.type === "blockquote"

@@ -51,7 +51,7 @@ function ThreadRow({ community, thread, channelName, hasNew, onOpen }: {
           {subject !== undefined && <span className="block font-semibold">{displaySubject(subject).trim() || "Untitled post"}</span>}
           <span className="block text-base-content/90 break-words line-clamp-3">
             <MessageContent community={community} channelId={thread.channelId} text={root.edited ?? root.content}
-              attachments={[]} emojiTags={root.emojiTags} mentionSource={root.raw} collapse={false} />
+              attachments={[]} emojiTags={root.emojiTags} mentionSource={root.raw} collapse={false} embeds={false} />
           </span>
         </span>
       </span>

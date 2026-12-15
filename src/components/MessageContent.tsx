@@ -27,6 +27,8 @@ import { splitRoleMentions, type MentionedRole } from "../helpers/role-mentions"
 import { roleColor } from "../helpers/roles";
 import type { Nodes as MdNodes, PhrasingContent, RootContent } from "mdast";
 import { isAutolink, parseMarkdown, plainText, safeLinkHref, sourceOf } from "../helpers/markdown";
+import { isBareInvite, planInviteCards, splitInvites, type InviteCardMode } from "../helpers/invite-cards";
+import { InviteCard } from "./InviteCard";
 
 /** A valid role mention, tinted with the role's colour (or the theme's primary when it has none). */
 function RoleMention({ role }: { role: MentionedRole }) {
@@ -452,6 +454,7 @@ export const MessageContent = memo(function MessageContent({
   channelId,
   mentionSource,
   collapse = true,
+  embeds = true,
 }: {
   text: string;
   attachments: MediaAttachment[];
@@ -462,6 +465,8 @@ export const MessageContent = memo(function MessageContent({
   mentionSource?: { pubkey: string; tags: string[][] };
   /** Fold a long message behind "Read more" (off where the message is the page, e.g. a forum post). */
   collapse?: boolean;
+  /** Render invite links as community cards (off inside buttons and clamped previews). */
+  embeds?: boolean;
 }) {
   const long = collapse && isLongMessage(text);
   const [expanded, setExpanded] = useState(false);
@@ -485,6 +490,7 @@ export const MessageContent = memo(function MessageContent({
     return children;
   }, [emojiTags, community, roles]);
   const markdown = useMemo(() => parseMarkdown(text), [text]);
+  const invitePlan = useMemo(() => embeds ? planInviteCards(text, markdown) : new Map<string, InviteCardMode>(), [embeds, text, markdown]);
   const withUrl = useMemo(
     () => attachments.filter((a): a is UrlAttachment => Boolean(a.url)),
     [attachments],
@@ -501,6 +507,8 @@ export const MessageContent = memo(function MessageContent({
   };
   const byUrl = useMemo(() => new Map(withUrl.map((a) => [a.url, a])), [withUrl]);
   const rendered = new Set<string>();
+  /** Invite links whose card already replaced them in place. */
+  const placedInvites = new Set<string>();
   const [lightbox, setLightbox] = useState<{ slides: ImageSlide[]; index: number } | null>(null);
   // A decoded lightbox image must not outlive the same access boundary as its
   // inline tile. Revoking a blob URL alone does not clear an already decoded img.
@@ -512,12 +520,24 @@ export const MessageContent = memo(function MessageContent({
 
   // Inline content is a list of text nodes and media attachments; `layout` then
   // coalesces consecutive runs of image/video media into a gallery grid.
-  type Item = { media: UrlAttachment } | { node: React.ReactNode };
+  // Plain text stays a string until `layout`, so a card can take the line break next to it.
+  type Item = { media: UrlAttachment } | { node: React.ReactNode } | { text: string } | { invite: string };
   const media = (att: UrlAttachment): Item => {
     rendered.add(att.url);
     return { media: att };
   };
-  const inlineItems = (value: string): Item[] => parseInline(value).flatMap((node): Item[] => {
+  // Invite links: one alone on its line becomes its card in place; any other stays as written
+  // (a bare naddr#fragment as plain text, never a Nostr embed), and a planned card not placed
+  // here follows the message.
+  const inlineItems = (value: string): Item[] => splitInvites(value).flatMap((part): Item[] => {
+    if (typeof part === "string") return parsedItems(part);
+    if (invitePlan.get(part.link) === "block" && !placedInvites.has(part.link)) {
+      placedInvites.add(part.link);
+      return [{ invite: part.link }];
+    }
+    return embeds && !isBareInvite(part.link) ? parsedItems(part.link) : [{ text: part.link }];
+  });
+  const parsedItems = (value: string): Item[] => parseInline(value).flatMap((node): Item[] => {
     const k = nextKey();
     if (node.type === "roleMention") return [{ node: <RoleMention key={k} role={node.role} /> }];
     if (node.type === "channelMention") return [{ node: <ChannelMention key={k} community={community} id={node.id} link /> }];
@@ -556,7 +576,7 @@ export const MessageContent = memo(function MessageContent({
     }
     // text / hashtag — render the raw written form.
     const written = "value" in node ? (node as { value?: string }).value : undefined;
-    return written ? [{ node: <span key={k}>{written}</span> }] : [];
+    return written ? [{ text: written }] : [];
   });
 
   const attachmentView = (att: UrlAttachment) => (
@@ -569,6 +589,14 @@ export const MessageContent = memo(function MessageContent({
     />
   );
   const layout = (items: Item[]): React.ReactNode[] => {
+    // A card stands in for its whole line: drop the line breaks around it.
+    items = items.map((it, i) => {
+      if (!("text" in it)) return it;
+      let value = it.text;
+      if (i > 0 && "invite" in items[i - 1]) value = value.replace(/^[ \t]*\n/, "");
+      if (i + 1 < items.length && "invite" in items[i + 1]) value = value.replace(/\n[ \t]*$/, "");
+      return { text: value };
+    });
     const out: React.ReactNode[] = [];
     let run: UrlAttachment[] = [];
     const flushRun = () => {
@@ -604,7 +632,10 @@ export const MessageContent = memo(function MessageContent({
         run.push(it.media);
       } else {
         flushRun();
-        out.push("media" in it ? attachmentView(it.media) : it.node);
+        if ("media" in it) out.push(attachmentView(it.media));
+        else if ("invite" in it) out.push(<InviteCard key={nextKey()} link={it.invite} />);
+        else if ("text" in it) { if (it.text) out.push(<span key={nextKey()}>{it.text}</span>); }
+        else out.push(it.node);
       }
     }
     flushRun();
@@ -648,7 +679,23 @@ export const MessageContent = memo(function MessageContent({
       default: return literal(node);
     }
   }
-  const inlineOf = (children: PhrasingContent[]) => layout(children.flatMap(phrasing));
+  // GFM leaves trailing `_` out of an autolink, but an invite token may end in `_`:
+  // rejoin them so the whole link reaches `inlineItems` as text.
+  const rejoinInvites = (children: PhrasingContent[]): PhrasingContent[] => {
+    if (invitePlan.size === 0) return children;
+    const out: PhrasingContent[] = [];
+    for (let i = 0; i < children.length; i++) {
+      const node = children[i];
+      const next = children[i + 1];
+      const tail = next?.type === "text" ? /^_+/.exec(next.value)?.[0] : undefined;
+      if (node.type === "link" && tail && isAutolink(node) && invitePlan.has(node.url + tail)) {
+        out.push({ type: "text", value: node.url + (next as { value: string }).value });
+        i++;
+      } else out.push(node);
+    }
+    return out;
+  };
+  const inlineOf = (children: PhrasingContent[]) => layout(rejoinInvites(children).flatMap(phrasing));
   /** Sibling blocks, each separated by the blank lines written before it. */
   const blocks = (nodes: RootContent[], tight = false) => nodes.map((node, i) => {
     const gap = i === 0 ? 0 : blankLines(nodes[i - 1], node);
@@ -706,6 +753,8 @@ export const MessageContent = memo(function MessageContent({
   }
 
   const out: React.ReactNode[] = blocks(markdown.children);
+  // Cards for invite links in running text (or not placed in their line) follow the message.
+  for (const link of invitePlan.keys()) if (!placedInvites.has(link)) out.push(<InviteCard key={nextKey()} link={link} />);
   // Attachments whose URL never appeared in the text (e.g. other clients) get
   // appended so they're never silently dropped.
   out.push(...layout(withUrl.filter((a) => !rendered.has(a.url)).map((att) => ({ media: att }))));
