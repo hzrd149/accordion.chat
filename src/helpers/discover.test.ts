@@ -26,6 +26,8 @@ import {
   listingAuthorized,
   listingFromEvent,
   listingIds,
+  listingKey,
+  listingStanding,
   pickListings,
   sharerRank,
   streamAuthors,
@@ -42,6 +44,9 @@ const signerB = pk();
 const linkA = buildInviteLink("https://armada.buzz", signerA, newInviteToken(), STOCK_RELAYS);
 const linkB = buildInviteLink("https://accordion.example", signerB, newInviteToken(), ["wss://relay.example.com"]);
 const bareA = linkA.slice(linkA.indexOf("naddr1"));
+/** A link from Armada's own test suite (ChatContent.invites.test.tsx); its token is a test value. */
+const ARMADA_LINK =
+  "https://poster.place/invite/naddr1qvzqqqyzz5pzq3hjhx37t4u9uw5gthnmm3v62q3a5tqfxxqkze640quspp5rydekqqqqxw75uz#BAADAQIDAfAUHIPFIc91LplzbDY0bg";
 
 let seq = 0;
 function event(kind: number, pubkey: string, content: string, created_at: number, tags: string[][] = []): NostrEvent {
@@ -67,6 +72,18 @@ describe("extractInviteLink", () => {
   it("takes the first valid link", () => {
     const broken = `naddr1qqqqqq#${"A".repeat(10)}`;
     expect(extractInviteLink(`${broken} ${linkB} ${linkA}`)?.link).toBe(linkB);
+  });
+
+  it("reads an Armada-format link", () => {
+    const found = extractInviteLink(`join ${ARMADA_LINK}`);
+    expect(found?.link).toBe(ARMADA_LINK);
+    expect(found?.linkSigner).toMatch(/^[0-9a-f]{64}$/);
+    expect(buildListing(ARMADA_LINK, 1)?.content).toBe(ARMADA_LINK);
+  });
+
+  it("reads an uppercase naddr", () => {
+    const upper = `${bareA.slice(0, bareA.indexOf("#")).toUpperCase()}${bareA.slice(bareA.indexOf("#"))}`;
+    expect(extractInviteLink(upper)).toEqual({ link: upper, linkSigner: signerA });
   });
 
   it("rejects an naddr without a fragment", () => {
@@ -172,13 +189,21 @@ describe("listingAuthorized and sharerRank", () => {
 
 describe("pickListings", () => {
   const entry = (at: number) => ({ event: listing(pk(), linkA, at) }) as Pick<DiscoverListing, "event">;
-  const pick = (entries: Pick<DiscoverListing, "event">[], standings: (ListingStanding | undefined)[]) =>
+  const pick = (entries: Pick<DiscoverListing, "event">[], standings: (ListingStanding | null | undefined)[]) =>
     pickListings(entries, (e) => standings[entries.indexOf(e)]);
 
-  it("prefers the newer epoch", () => {
-    const [a, b] = [entry(20), entry(10)];
+  it("prefers the owner over a creator with a newer epoch", () => {
+    const [a, b] = [entry(10), entry(20)];
     expect(pick([a, b], [
       { communityId: "c", epoch: 1, sharerRank: 0 },
+      { communityId: "c", epoch: 2, sharerRank: 2 },
+    ])).toEqual([a]);
+  });
+
+  it("prefers the newer epoch within a rank", () => {
+    const [a, b] = [entry(20), entry(10)];
+    expect(pick([a, b], [
+      { communityId: "c", epoch: 1, sharerRank: 2 },
       { communityId: "c", epoch: 2, sharerRank: 2 },
     ])).toEqual([b]);
   });
@@ -199,6 +224,14 @@ describe("pickListings", () => {
     ])).toEqual([b]);
   });
 
+  it("breaks a same-timestamp tie by the lower event id, whatever the input order", () => {
+    const [a, b] = [entry(10), entry(10)];
+    const low = a.event.id < b.event.id ? a : b;
+    const standing = { communityId: "c", epoch: 1, sharerRank: 0 };
+    expect(pick([a, b], [standing, standing])).toEqual([low]);
+    expect(pick([b, a], [standing, standing])).toEqual([low]);
+  });
+
   it("keeps unresolved entries and one per community, in order", () => {
     const [a, b, c, d] = [entry(10), entry(20), entry(30), entry(40)];
     expect(pick([a, b, c, d], [
@@ -207,6 +240,51 @@ describe("pickListings", () => {
       { communityId: "y", epoch: 0, sharerRank: 0 },
       undefined,
     ])).toEqual([a, b, c, d]);
+  });
+
+  it("drops entries whose standing is null", () => {
+    const [a, b] = [entry(10), entry(20)];
+    expect(pick([a, b], [null, { communityId: "x", epoch: 0, sharerRank: 0 }])).toEqual([b]);
+  });
+
+  describe("with real bundles", () => {
+    const owner = pk();
+    const creator = pk();
+    const cid = hex("11");
+    const bundle = (creator_npub: string, root_epoch: number, community_root = hex("22")) =>
+      ({ owner, creator_npub, community_id: cid, community_root, root_epoch }) as Pick<
+        InviteBundle,
+        "owner" | "creator_npub" | "community_id" | "community_root" | "root_epoch"
+      >;
+    type Entry = DiscoverListing & { bundle: ReturnType<typeof bundle> };
+    const resolved = (sharer: string, link: string, at: number, b: ReturnType<typeof bundle>): Entry => ({
+      ...listingFromEvent(listing(sharer, link, at))!,
+      bundle: b,
+    });
+    const standing = (e: Entry) => listingStanding(e.bundle, e.event.pubkey);
+
+    it("keeps the owner's card against a self-minted link with a forged epoch", () => {
+      const ownerCard = resolved(owner, linkA, 10, bundle(nip19.npubEncode(creator), 1));
+      const attacker = pk();
+      // The attacker copies the public owner into a bundle they mint, naming themselves creator.
+      const forged = resolved(attacker, linkB, 20, bundle(nip19.npubEncode(attacker), 999_999, hex("ee")));
+      expect(standing(forged)).toEqual({ communityId: cid, epoch: 999_999, sharerRank: 2 });
+      expect(pickListings([forged, ownerCard], standing)).toEqual([ownerCard]);
+    });
+
+    it("drops a stranger's repost of the owner's link", () => {
+      const b = bundle(nip19.npubEncode(creator), 1);
+      const ownerCard = resolved(owner, linkA, 10, b);
+      const repost = resolved(pk(), linkA, 20, b);
+      expect(standing(repost)).toBeNull();
+      expect(listingKey(repost)).not.toBe(listingKey(ownerCard));
+      expect(pickListings([repost, ownerCard], standing)).toEqual([ownerCard]);
+    });
+
+    it("drops a stranger's repost even when it is the only listing", () => {
+      const repost = resolved(pk(), linkA, 20, bundle(creator, 1));
+      expect(pickListings([repost], standing)).toEqual([]);
+    });
   });
 });
 
@@ -218,6 +296,9 @@ describe("buildListing and buildListingDeletion", () => {
   it("returns null for an invalid link", () => {
     expect(buildListing("https://example.com/invite/naddr1abc#xyz")).toBeNull();
     expect(buildListing(`see ${linkA}`)).toBeNull();
+    expect(buildListing(`${linkA} thanks`)).toBeNull();
+    const query = linkA.replace("#", "?ref=x#");
+    expect(buildListing(query)).toBeNull();
     expect(buildListing("")).toBeNull();
   });
 
@@ -245,7 +326,7 @@ describe("activityBatches and activityByCommunity", () => {
   it("emits one until/limit:1 filter per community", () => {
     expect(activityBatches([target("c1")], now)).toEqual([
       {
-        relays: ["wss://a.example", "wss://b.example"],
+        relays: ["wss://a.example/", "wss://b.example/"],
         cids: ["c1"],
         filters: [{ kinds: [1059], authors: ["c1-pk"], until: now, limit: 1 }],
       },
@@ -263,6 +344,22 @@ describe("activityBatches and activityByCommunity", () => {
       now,
     );
     expect(batches.map((b) => b.cids)).toEqual([["c1", "c3"], ["c2"]]);
+  });
+
+  it("normalises relay URLs before grouping", () => {
+    const batches = activityBatches(
+      [target("c1"), target("c2", ["wss://A.example/", "wss://b.example", "wss://b.example/", ""])],
+      now,
+    );
+    expect(batches).toHaveLength(1);
+    expect(batches[0].relays).toEqual(["wss://a.example/", "wss://b.example/"]);
+    expect(batches[0].cids).toEqual(["c1", "c2"]);
+  });
+
+  it("drops a repeated cid", () => {
+    const batches = activityBatches([target("c1"), target("c1", relaysX, ["other"]), target("c2")], now);
+    expect(batches.map((b) => b.cids)).toEqual([["c1", "c2"]]);
+    expect(batches[0].filters.map((f) => f.authors)).toEqual([["c1-pk"], ["c2-pk"]]);
   });
 
   it("takes the newest wrap per community and ignores future-dated ones", () => {
@@ -320,6 +417,11 @@ describe("chunk", () => {
     expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
     expect(chunk([], 3)).toEqual([]);
   });
+
+  it("throws on a size below 1", () => {
+    expect(() => chunk([1], 0)).toThrow(RangeError);
+    expect(() => chunk([1], Number.NaN)).toThrow(RangeError);
+  });
 });
 
 describe("inNetwork", () => {
@@ -352,5 +454,33 @@ describe("inNetwork", () => {
     expect(g.getFollowDistance(muted)).toBe(2);
     expect(inNetwork(g, muted, viewer)).toBe(false);
     expect(inNetwork(g, muted, viewer, new Set())).toBe(true);
+  });
+
+  it("removes only the muted pubkey, not the people it follows", async () => {
+    const g = new SocialGraph(viewer);
+    const behind = pk();
+    g.handleEvent([follows(viewer, d1), follows(d1, behind), event(10000, viewer, "", 100, [["p", d1]])], true);
+    await g.recalculateFollowDistances();
+    expect(inNetwork(g, d1, viewer)).toBe(false);
+    expect(inNetwork(g, behind, viewer)).toBe(true);
+  });
+
+  it("passes the viewer even when muted", async () => {
+    const g = new SocialGraph(viewer);
+    g.handleEvent([event(10000, viewer, "", 100, [["p", viewer]])], true);
+    await g.recalculateFollowDistances();
+    expect(inNetwork(g, viewer, viewer)).toBe(true);
+    expect(inNetwork(g, viewer, viewer, new Set([viewer]))).toBe(true);
+  });
+
+  it("refuses everyone when the graph is rooted at someone else", async () => {
+    const g = await graph();
+    expect(inNetwork(g, d1, d1)).toBe(false);
+    expect(inNetwork(g, viewer, pk())).toBe(false);
+  });
+
+  it("refuses an empty or malformed pubkey without asking the graph", async () => {
+    const g = await graph();
+    for (const bad of ["", "xyz", d1.toUpperCase(), `${d1}00`]) expect(inNetwork(g, bad, viewer)).toBe(false);
   });
 });

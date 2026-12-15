@@ -17,6 +17,7 @@ import {
 } from "@applesauce/concord/helpers";
 import type { EventTemplate, Filter, NostrEvent } from "applesauce-core/helpers";
 import type { SocialGraph } from "nostr-social-graph";
+import { normalizeRelayUrl } from "applesauce-core/helpers/relays";
 import { nip19 } from "nostr-tools";
 import { fromHex } from "./bytes";
 
@@ -164,22 +165,35 @@ export interface ListingStanding {
 }
 
 /**
- * Keep one listing per community: the newest epoch, then the most senior
- * sharer, then the newest listing. Entries whose standing is not yet known are
- * kept and not judged. Input order is preserved.
+ * Keep one listing per community: the most senior sharer, then the newest
+ * epoch, then the newest listing, then the lowest event id. Rank comes first
+ * because anyone may copy the public `owner` from a bundle into a link they
+ * mint themselves with a forged `root_epoch`; an epoch must never let such a
+ * listing beat the owner's own.
+ *
+ * `standingOf` returns the entry's standing once its bundle is resolved and the
+ * sharer is authorised, `null` when it is resolved but unauthorised, invalid or
+ * otherwise not to be shown (dropped), and `undefined` while it is still
+ * resolving (kept and not judged). Input order is preserved.
+ *
+ * Callers keying cards or per-card standing records must use
+ * {@link listingKey} (`linkSigner:sharer`), not `linkSigner`: one link can have
+ * several sharers, each with their own standing.
  */
 export function pickListings<T extends Pick<DiscoverListing, "event">>(
   entries: readonly T[],
-  standingOf: (entry: T) => ListingStanding | undefined,
+  standingOf: (entry: T) => ListingStanding | null | undefined,
 ): T[] {
-  const best = new Map<string, { entry: T; standing: ListingStanding }>();
-  const outranks = (a: { entry: T; standing: ListingStanding }, b: { entry: T; standing: ListingStanding }) =>
-    a.standing.epoch !== b.standing.epoch
-      ? a.standing.epoch > b.standing.epoch
-      : a.standing.sharerRank !== b.standing.sharerRank
-        ? a.standing.sharerRank < b.standing.sharerRank
-        : a.entry.event.created_at > b.entry.event.created_at;
-  const standings = new Map<T, ListingStanding | undefined>();
+  type Ranked = { entry: T; standing: ListingStanding };
+  const best = new Map<string, Ranked>();
+  const outranks = (a: Ranked, b: Ranked) => {
+    if (a.standing.sharerRank !== b.standing.sharerRank) return a.standing.sharerRank < b.standing.sharerRank;
+    if (a.standing.epoch !== b.standing.epoch) return a.standing.epoch > b.standing.epoch;
+    if (a.entry.event.created_at !== b.entry.event.created_at)
+      return a.entry.event.created_at > b.entry.event.created_at;
+    return a.entry.event.id < b.entry.event.id;
+  };
+  const standings = new Map<T, ListingStanding | null | undefined>();
   for (const entry of entries) {
     const standing = standingOf(entry);
     standings.set(entry, standing);
@@ -190,8 +204,23 @@ export function pickListings<T extends Pick<DiscoverListing, "event">>(
   }
   return entries.filter((entry) => {
     const standing = standings.get(entry);
-    return !standing || best.get(standing.communityId)?.entry === entry;
+    if (standing === undefined) return true;
+    if (standing === null) return false;
+    return best.get(standing.communityId)?.entry === entry;
   });
+}
+
+/**
+ * The standing of a resolved listing for {@link pickListings}: `null` when the
+ * sharer may not list this link, else its community, epoch and sharer rank.
+ */
+export function listingStanding(
+  bundle: Pick<InviteBundle, "owner" | "creator_npub" | "community_id" | "root_epoch">,
+  sharer: string,
+): ListingStanding | null {
+  const rank = sharerRank(bundle, sharer);
+  if (rank === undefined) return null;
+  return { communityId: bundle.community_id, epoch: bundle.root_epoch, sharerRank: rank };
 }
 
 /** The "share to Discover" listing; null unless `link` is exactly one readable invite link. */
@@ -275,15 +304,19 @@ export interface ActivityBatch {
 }
 
 /**
- * Group activity probes by relay set and chunk them into REQs. Each community
- * gets one `{ kinds: [1059], authors, until: now, limit: 1 }` filter; targets
- * without relays or authors are skipped.
+ * Group activity probes by normalised relay set and chunk them into REQs. Each
+ * community gets one `{ kinds: [1059], authors, until: now, limit: 1 }` filter;
+ * targets without relays or authors are skipped, and a repeated cid keeps only
+ * its first probeable target.
  */
 export function activityBatches(targets: readonly ActivityTarget[], now: number): ActivityBatch[] {
   const groups = new Map<string, { relays: string[]; targets: ActivityTarget[] }>();
+  const seen = new Set<string>();
   for (const target of targets) {
-    const relays = [...new Set(target.relays)].sort();
+    if (seen.has(target.cid)) continue;
+    const relays = normalizedRelays(target.relays);
     if (relays.length === 0 || target.authors.length === 0) continue;
+    seen.add(target.cid);
     const key = relays.join(" ");
     const group = groups.get(key) ?? { relays, targets: [] };
     group.targets.push(target);
@@ -300,6 +333,19 @@ export function activityBatches(targets: readonly ActivityTarget[], now: number)
     }
   }
   return batches;
+}
+
+/** A relay list normalised, deduplicated and sorted; unparseable URLs are dropped. */
+function normalizedRelays(relays: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const relay of relays) {
+    try {
+      out.add(normalizeRelayUrl(relay));
+    } catch {
+      // Not a relay URL.
+    }
+  }
+  return [...out].sort();
 }
 
 /**
@@ -339,16 +385,25 @@ export function chunk<T>(list: readonly T[], size: number): T[][] {
 
 /**
  * Whether `pubkey` is in the viewer's network: the viewer, or within
- * {@link NETWORK_MAX_DISTANCE} follows and not muted by the viewer. Distances
- * must have been recalculated after the graph last changed. Pass `muted` when
- * testing many pubkeys, since `getMutedByUser` builds a new set on each call.
+ * {@link NETWORK_MAX_DISTANCE} follows and not muted by the viewer. A mute
+ * removes only that pubkey, not the people it follows. The viewer always
+ * passes, even if listed in their own mute list. False when the graph is
+ * rooted at someone else or `pubkey` is not a lowercase 64-hex key (the graph
+ * throws on some inputs and interns every key it is asked about).
+ *
+ * Distances must have been recalculated after the graph last changed. Pass
+ * `muted` when testing many pubkeys, since `getMutedByUser` builds a new set on
+ * each call.
  */
 export function inNetwork(
-  graph: Pick<SocialGraph, "getFollowDistance" | "getMutedByUser">,
+  graph: Pick<SocialGraph, "getFollowDistance" | "getMutedByUser" | "getRoot">,
   pubkey: string,
   viewer: string,
-  muted: ReadonlySet<string> = graph.getMutedByUser(viewer),
+  muted?: ReadonlySet<string>,
 ): boolean {
+  if (graph.getRoot() !== viewer) return false;
   if (pubkey === viewer) return true;
-  return graph.getFollowDistance(pubkey) <= NETWORK_MAX_DISTANCE && !muted.has(pubkey);
+  if (!HEX32_RE.test(pubkey)) return false;
+  if (graph.getFollowDistance(pubkey) > NETWORK_MAX_DISTANCE) return false;
+  return !(muted ?? graph.getMutedByUser(viewer)).has(pubkey);
 }
