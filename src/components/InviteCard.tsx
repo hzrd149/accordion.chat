@@ -7,6 +7,15 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 export const INVITE_CARD_FRAME =
   "my-1 w-full max-w-[min(420px,100%)] rounded-box border border-base-300 bg-base-200 p-3 whitespace-normal text-base-content";
 
+/** A pre-join community icon: its initials on a gradient (pre-join images are never fetched). */
+export function CommunityInitials({ name }: { name: string }) {
+  return (
+    <div className="size-12 shrink-0 rounded-2xl bg-gradient-to-br from-primary/25 to-base-300 flex items-center justify-center font-bold text-lg" aria-hidden="true">
+      {name.slice(0, 2).toUpperCase()}
+    </div>
+  );
+}
+
 const InviteCardView = lazy(() => import("./InviteCardView"));
 
 /** True once `ref` has been on screen (immediately where IntersectionObserver is missing). */

@@ -417,3 +417,31 @@ export function inNetwork(
   if (graph.getFollowDistance(pubkey) > NETWORK_MAX_DISTANCE) return false;
   return !(muted ?? graph.getMutedByUser(viewer)).has(pubkey);
 }
+
+/**
+ * Discover's client-side search: cards whose bundle name or description
+ * contains every whitespace-separated term of `query`, case-insensitively.
+ * An empty query keeps every card (and the same array).
+ */
+export function filterDiscoverCards<T extends { bundle: Pick<InviteBundle, "name" | "description"> }>(
+  cards: readonly T[],
+  query: string,
+): readonly T[] {
+  const terms = query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return cards;
+  return cards.filter(({ bundle }) => {
+    const text = `${bundle.name ?? ""}\n${bundle.description ?? ""}`.toLocaleLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+}
+
+const BARE_INVITE_TAIL_RE = /naddr1[0-9a-z]+#[A-Za-z0-9_-]+$/i;
+
+/**
+ * A listed link without its host: the bare `naddr1…#fragment` Concord parses
+ * the same way, so the local Join flow never shows or dials the host a
+ * stranger posted it with. Returns `link` unchanged when it has no such tail.
+ */
+export function localInviteLink(link: string): string {
+  return BARE_INVITE_TAIL_RE.exec(link)?.[0] ?? link;
+}

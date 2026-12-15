@@ -7,6 +7,7 @@ import {
   controlGroupKey,
   guestbookGroupKey,
   newInviteToken,
+  parseInviteLink,
 } from "@applesauce/concord/helpers";
 import type { NostrEvent } from "applesauce-core/helpers";
 import { SocialGraph } from "nostr-social-graph";
@@ -21,6 +22,7 @@ import {
   chunk,
   creatorPubkey,
   extractInviteLink,
+  filterDiscoverCards,
   foldListings,
   inNetwork,
   listingAuthorized,
@@ -28,6 +30,7 @@ import {
   listingIds,
   listingKey,
   listingStanding,
+  localInviteLink,
   pickListings,
   sharerRank,
   streamAuthors,
@@ -489,5 +492,39 @@ describe("inNetwork", () => {
   it("refuses an empty or malformed pubkey without asking the graph", async () => {
     const g = await graph();
     for (const bad of ["", "xyz", d1.toUpperCase(), `${d1}00`]) expect(inNetwork(g, bad, viewer)).toBe(false);
+  });
+});
+
+describe("filterDiscoverCards", () => {
+  const card = (name: string, description?: string) => ({ bundle: { name, description } });
+  const cards = [card("Rust Lovers", "Systems programming"), card("Garden Club", "Tomatoes and RUST-free tools"), card("Chess")];
+
+  it("keeps every card (the same array) for an empty or blank query", () => {
+    expect(filterDiscoverCards(cards, "")).toBe(cards);
+    expect(filterDiscoverCards(cards, "   ")).toBe(cards);
+  });
+  it("matches substrings of the name or description, ignoring case", () => {
+    expect(filterDiscoverCards(cards, "rust")).toEqual([cards[0], cards[1]]);
+    expect(filterDiscoverCards(cards, "CHE")).toEqual([cards[2]]);
+    expect(filterDiscoverCards(cards, "tomato")).toEqual([cards[1]]);
+  });
+  it("requires every term", () => {
+    expect(filterDiscoverCards(cards, "rust garden")).toEqual([cards[1]]);
+    expect(filterDiscoverCards(cards, "rust chess")).toEqual([]);
+  });
+});
+
+describe("localInviteLink", () => {
+  it("drops the host and keeps a link Concord reads the same way", () => {
+    const local = localInviteLink(linkA);
+    expect(local).toBe(bareA);
+    expect(local).not.toContain("armada.buzz");
+    const [full, bare] = [parseInviteLink(linkA), parseInviteLink(local)];
+    expect(bare.linkSigner).toBe(full.linkSigner);
+    expect(bare).toEqual(full);
+  });
+  it("keeps a bare link and leaves junk unchanged", () => {
+    expect(localInviteLink(bareA)).toBe(bareA);
+    expect(localInviteLink("not a link")).toBe("not a link");
   });
 });

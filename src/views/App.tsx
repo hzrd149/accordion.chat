@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { Navigate, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router";
-import { AtSign, CheckCheck, Hash, Eye, Inbox, Loader2, Lock, LogIn, LogOut, Maximize2, Menu, MessageSquare, MessagesSquare, Pin, PinOff, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
+import { AtSign, CheckCheck, Compass, Hash, Eye, Inbox, Loader2, Lock, LogIn, LogOut, Maximize2, Menu, MessageSquare, MessagesSquare, Pin, PinOff, Plus, Settings, UserPlus, Volume2, Wrench, X } from "lucide-react";
 import { usePreview, usePreviewPins, usePreviews } from "../hooks/use-preview";
 import { openPinnedPreview, pinPreview, unpinPreview } from "../services/preview-pins";
 import type { PinResolution, PreviewPin } from "../services/preview-pins";
@@ -36,6 +36,7 @@ import { DevView } from "./dev";
 import { useDevMode } from "../hooks/use-dev-mode";
 import { messagesEnabled$ } from "../services/messages";
 import { InvitesView } from "./invites";
+import { DiscoverView } from "./discover";
 import { DmView } from "./dm";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { SynchronizationView } from "./synchronization";
@@ -91,6 +92,7 @@ export function App() {
             <Route path="/sync" element={<Shell />} />
             <Route path="/sync/:page" element={<Shell />} />
             <Route path="/invites" element={<Shell />} />
+            <Route path="/discover" element={<Shell />} />
             <Route path="/settings" element={<Shell />} />
             <Route path="/settings/:page" element={<Shell />} />
             <Route path="/dev" element={<Shell />} />
@@ -157,6 +159,7 @@ function Shell() {
   const onSync = pathname === "/sync" || Boolean(syncMatch);
   const syncPage = syncMatch?.params.page ?? "overview";
   const onInvites = pathname === "/invites";
+  const onDiscover = pathname === "/discover";
   const dmRootMatch = useMatch("/dm");
   const dmPeerMatch = useMatch("/dm/:peerPubkey");
   const onDm = Boolean(dmRootMatch || dmPeerMatch);
@@ -357,6 +360,19 @@ function Shell() {
         >
           <Plus size={24} />
         </button>
+        <button
+          className={`w-12 h-12 shrink-0 bg-base-200 flex items-center justify-center overflow-hidden transition-all hover:rounded-2xl hover:bg-primary hover:text-primary-content ${
+            onDiscover ? "rounded-2xl bg-primary text-primary-content" : "rounded-3xl text-success"
+          }`}
+          title="Discover"
+          aria-current={onDiscover ? "page" : undefined}
+          onClick={() => {
+            navigate("/discover");
+            setNavOpen(false);
+          }}
+        >
+          <Compass size={24} />
+        </button>
         <div className="mt-auto shrink-0">
           <ClientStatusRailIndicator active={onSync} onClick={() => {
             navigate("/sync");
@@ -437,6 +453,8 @@ function Shell() {
         />
       ) : onInvites ? (
         <InvitesView mobileNav={<MobileNavButton onClick={() => setNavOpen(true)} />} />
+      ) : onDiscover ? (
+        <DiscoverView mobileNav={<MobileNavButton onClick={() => setNavOpen(true)} />} />
       ) : onSettings ? (
         <SettingsView
           page={settingsPage}

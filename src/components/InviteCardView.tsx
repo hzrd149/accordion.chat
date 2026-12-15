@@ -15,7 +15,7 @@ import { openPreview } from "../services/community-preview";
 import { nextSignerRequestId, signerRequests$ } from "../services/signer-activity";
 import { describeJoinError } from "./modals";
 import { UserAvatar, UserName } from "./User";
-import { INVITE_CARD_FRAME as FRAME, InviteCardSkeleton } from "./InviteCard";
+import { CommunityInitials, INVITE_CARD_FRAME as FRAME, InviteCardSkeleton } from "./InviteCard";
 
 export default function InviteCardView({ link }: { link: string }) {
   // Automatic resolution for whoever reads the message: dial only a few of the link's relay hints.
@@ -74,9 +74,7 @@ function ReadyInviteCard({ link, bundle, expired }: {
   return (
     <div className={FRAME} onClick={(e) => e.stopPropagation()} data-invite-card>
       <div className="flex items-center gap-3">
-        <div className="size-12 shrink-0 rounded-2xl bg-gradient-to-br from-primary/25 to-base-300 flex items-center justify-center font-bold text-lg" aria-hidden="true">
-          {bundle.name.slice(0, 2).toUpperCase()}
-        </div>
+        <CommunityInitials name={bundle.name} />
         <div className="min-w-0 flex-1">
           <div className="font-semibold truncate">{bundle.name}</div>
           {inviter && (

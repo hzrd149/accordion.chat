@@ -21,6 +21,8 @@ import {
 import { useTheme } from "../hooks/use-theme";
 import { useDevMode } from "../hooks/use-dev-mode";
 import { setDevMode } from "../services/dev-mode";
+import { useDiscoverGlobalAck } from "../hooks/use-discover-global-ack";
+import { setDiscoverGlobalAck } from "../services/discover-prefs";
 import { databaseLogging$, setDatabaseLogging } from "../services/database-logging";
 import { envelopeBackend$, envelopeBackendOverride$, setEnvelopeBackendOverride } from "../services/envelope-backend";
 import { signatureVerificationMode$, setSignatureVerificationMode } from "../services/signature-verification";
@@ -466,6 +468,7 @@ function DiscoveryPage() {
 
 function AdvancedPage() {
   const devMode = useDevMode();
+  const discoverGlobalAck = useDiscoverGlobalAck();
   const databaseLogging = use$(databaseLogging$) ?? false;
   const forceIndexedDB = use$(envelopeBackendOverride$) ?? false;
   const envelopeBackend = use$(envelopeBackend$);
@@ -583,6 +586,20 @@ function AdvancedPage() {
             <span role="status" className="text-xs opacity-70">Changes saved. Reloading ends any active call.</span>
           </div>
         )}
+      </fieldset>
+      <fieldset className="mt-7 max-w-[520px]">
+        <legend className="text-lg font-bold mb-3">Discover</legend>
+        <button
+          type="button"
+          className="btn"
+          disabled={!discoverGlobalAck}
+          onClick={() => {
+            setDiscoverGlobalAck(false);
+            toast("Discover warning reset");
+          }}
+        >
+          Reset Global warning
+        </button>
       </fieldset>
       <fieldset className="mt-7 max-w-[520px]">
         <legend className="text-lg font-bold mb-1">Developer options</legend>
